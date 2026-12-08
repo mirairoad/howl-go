@@ -2100,6 +2100,57 @@ One behaviour changed underneath, and it arrives with the toolchain whatever
 the `go` line says: since 1.26 `ServeMux` redirects `/static` to `/static/`
 with a 307, where it used to send a 301. `RedirectTrailingSlash` is the
 framework's own redirect and still answers 301. Go 1.27 also requires macOS 13.
+## Brotli, without a compression library in the server
+
+The wasm binary went out gzipped: 2.27 MB of an 8.34 MB file. The same bytes
+through Brotli at quality 11 are 1.66 MB — 27% less to download, for every
+visitor to a `.client` route, from a format every browser has accepted for
+years. It was not being used because of two facts that looked like one
+obstacle.
+
+Go's standard library has no Brotli encoder, and the framework's `go.mod` has
+one dependency on purpose. And quality 11 takes 16.5 seconds on that file in
+pure Go, where gzip takes 0.6 — so even with an encoder, the place gzip is made,
+at startup, is the wrong place.
+
+Both point the same way: make it at build time. `core/cmd/precompress` writes a
+copy beside each static file worth one, and the static handler serves it when
+asked for `br`. The library is a dependency of the tool, as goldmark is of
+`mddocs`; the server imports nothing new and does no work it was not doing.
+
+| `views.wasm`, 8.34 MB | size | time |
+|---|---|---|
+| gzip, best (what was served) | 2.27 MB | 0.6 s |
+| Brotli quality 9 | 1.88 MB | 0.8 s |
+| Brotli quality 10 | 1.69 MB | 10.0 s |
+| Brotli quality 11 | 1.66 MB | 16.5 s |
+
+Eleven is the default because the step runs once per changed file and the
+result is downloaded by everybody; `-quality` is there for a build that would
+rather have the fifteen seconds. A 16 MB window, so the second half of the
+binary could refer back to the first, was tried and bought nothing: 1.657 MB
+against 1.656.
+
+**The copy is trusted because of its name.** The server cannot decode Brotli, so
+it cannot check a copy against its source — and the obvious layout,
+`views.wasm.br` beside `views.wasm`, turns a skipped build step into yesterday's
+binary served to every browser, with a fresh ETag on it. So the copy is
+`views.wasm.9f8c2a1b3c4d5e6f.br`: sixteen hex characters of the SHA-256 of the
+bytes it was made from, which is the hash the handler already takes for the
+ETag. The handler looks for that one name. A stale copy is not wrong, it is
+simply never found, and the response falls back to gzip; the next run of the
+tool deletes it. The contract between the two is a file name and nothing else,
+across two packages and a build step, so `TestTheHandlerServesWhatTheToolWrote`
+runs the real tool and the real handler and decodes what comes out.
+
+**Two things in the handler changed on the way.** `Vary: Accept-Encoding` was
+sent only on the gzipped response; the uncompressed one is as much a
+representation as the others and is the one a shared cache would otherwise hand
+to everybody, so it carries it too. And `Accept-Encoding: gzip;q=0.8` was read
+as a refusal, because the check looked for the text `q=0`: only zero refuses.
+
+Browsers ask for `br` only over HTTPS. A plain-HTTP origin that is not
+`localhost` still gets gzip, as does `howl dev`, which never looks.
 
 ## 17. Open questions
 
