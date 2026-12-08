@@ -1,6 +1,8 @@
 module github.com/mirairoad/howl-go/otel
 
-go 1.25.0
+go 1.27.0
+
+toolchain go1.27.4
 
 require (
 	github.com/mirairoad/howl-go v0.0.0
