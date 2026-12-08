@@ -2151,18 +2151,71 @@ as a refusal, because the check looked for the text `q=0`: only zero refuses.
 
 Browsers ask for `br` only over HTTPS. A plain-HTTP origin that is not
 `localhost` still gets gzip, as does `howl dev`, which never looks.
+## The browser's table
+
+`.client` gated rendering and never bundling. The wasm build imported the one
+generated table, the table named every page, and a linker cannot drop what a
+table names — so `views.wasm` carried the markup of every route in the
+application, including the ones it would never be asked to draw. The open
+question said so, and declined to act: one binary is what makes a client route
+instant once loaded, and splitting it is a download per route group.
+
+Those were two different things. Splitting the `.client` routes between
+binaries is a trade. Leaving out the routes that are not `.client` is not: the
+browser asks the server for those on every navigation, the renderer returns
+`""` for them before it looks at anything else, and their `Page` was linked and
+never called.
+
+An application of 44 routes made the case. None of them `.client`; two with a
+`Mount`, for a store. It shipped 15.17 MB of wasm, 3.43 MB gzipped, to run two
+lifecycle hooks — 4.4 MB of that code was its own pages and the components
+under them. "Revisit if the binary outgrows the routes that need it" had
+happened without anyone revisiting.
+
+`fsroutes` now writes two files. `fsroutes_gen.go` is the table as it was,
+constrained to every build but the browser's. `fsroutes_wasm_gen.go` is the
+browser's: the same routes in the same order with the same metadata, and
+`Page`, `Head` and `Layouts` only where `Client` is true.
+
+| `views.wasm` | before | after |
+|---|---|---|
+| that application, 44 routes, none `.client` | 15.17 MB, 3.43 MB gzipped | 8.89 MB, 2.36 MB gzipped |
+| `examples/toy_app`, 9 routes, 3 `.client` | 8.34 MB, 2.25 MB gzipped | 8.22 MB, 2.22 MB gzipped |
+
+The example barely moves because its plain pages are small and it has few of
+them, which is why this was easy to leave alone for so long.
+
+**The routes all stay.** Only their markup goes. The client lists them, a layout
+draws its tab bar from `router.Children`, and `Lookup` has to find a route to
+know the server should be asked; a table without the plain routes would have
+broken all three, and broken them only in the browser.
+
+**A `Mount` keeps its hook and loses its page.** A route with a lifecycle hook
+and no `.client` is rendered by the server like any other plain route. Its
+`Mount` repaints with components it imports for itself — `ui.ItemList`, not its
+own `Page` — so the hook stays in the table and the page does not.
+
+**`Component()` on a route with no markup is an error, not a nil call.** The
+contract was always that a renderer checks `rt.Client` first; every renderer in
+this repository does. One that does not used to render a plain route locally,
+from whatever payload it had been handed. Now it would call a nil `Page`,
+and a panic inside a `js.FuncOf` callback ends the wasm instance and every
+`Mount` running in it. So `Component()` returns a component whose `Render`
+fails with the route's name instead.
+
+Nothing for an application to adopt: the next run of the generator writes both
+files, and `howl dev` runs it on every save.
 
 ## 17. Open questions
 
 
 - **TinyGo** — would it bring 1.71 MB gzipped down to the 200–800 KB range, and
   does templ's generated code survive its reflection limits?
-- **Per-route wasm tables.** `.client` gates *rendering*, not *bundling*: every
-  page's components link into `views.wasm` because the one table references them
-  all. A wasm-only table containing just the `.client` routes would let the
-  linker drop the rest. Currently a deliberate no: one binary is what makes any
-  client route instant once loaded, and splitting it trades that for a download
-  per route group. Revisit if the binary outgrows the routes that need it.
+- **Splitting `views.wasm` by route group.** Every `.client` route is in the one
+  binary, which is what makes any of them instant once it has loaded; a binary
+  per group would trade that for a download per group. Still a deliberate no.
+  (The other half of what used to be this question — the routes the browser
+  never renders at all — is answered above, in *The browser's table*.)
 (Answered since: the typed endpoint layer, which was an open question here until
 `core/api` and `core/cmd/fsapis` shipped it — method, roles, validated
 query/body/responses, OpenAPI built from the registered table, and a generated

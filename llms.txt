@@ -76,6 +76,7 @@ myapp/
       blog/index.templ          /blog
       blog/article_id.dyn.templ /blog/{article_id}
       fsroutes_gen.go           GENERATED — never edit
+      fsroutes_wasm_gen.go      GENERATED — the browser's copy of the table
     public/                     app's own static files, served at /static/
     ui/                         shared components (leaf package)
     store/                      domain types + state (leaf, compiles for wasm)
@@ -999,8 +1000,13 @@ imports, rejects those packages, and reports direct uses of `os.Getenv`,
 
 ## The wasm renderer
 
-`wasm/main.go` (build tag `//go:build js && wasm`) imports the **same** generated route
-table and exports three functions:
+`wasm/main.go` (build tag `//go:build js && wasm`) calls the same `pages.FsClientRoutes()`
+the server does and exports three functions. In that build the table comes from
+`fsroutes_wasm_gen.go`: **every route, and the markup of the `.client` ones only**. A plain
+route there has `Page`, `Head` and `Layouts` nil (its `Mount`/`Unmount` are kept), because
+the server renders it on every navigation and its components would only be dead weight in
+the binary. So a renderer **must** check `rt.Client` before `rt.Component()` — every example
+does — and one that forgets gets an error from `Component()`, not markup.
 
 ```go
 js.Global().Set("howlRender", js.FuncOf(render))   // (path, renderPayloadJSON) -> html or ""
@@ -1711,7 +1717,7 @@ actually serves.
 
 ## Hard constraints and gotchas
 
-1. **Never edit `fsroutes_gen.go`** or `*_templ.go`. They are generated; edit the source
+1. **Never edit `fsroutes_gen.go`, `fsroutes_wasm_gen.go`** or `*_templ.go`. They are generated; edit the source
    and re-run the pipeline.
 2. **Never `_name` or `[name]`** in the page tree. Go rejects both. Use dot modifiers.
 3. **Pages must not import `core/app`** — cycle risk and it drags `net/http` into wasm.

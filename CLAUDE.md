@@ -11,7 +11,7 @@ are `www/docs/*.md`, which also build the documentation site.
 
 ## The five things most likely to go wrong
 
-1. **`fsroutes_gen.go` and `*_templ.go` are generated.** Edit the `.templ` source and re-run
+1. **`fsroutes_gen.go`, `fsroutes_wasm_gen.go` and `*_templ.go` are generated.** Edit the `.templ` source and re-run
    the pipeline: `fsroutes` → `templ generate` → `go build`, always in that order.
 2. **Pages may not import `core/app`.** The generated table lives inside the page tree, so
    anything a page imports must stay a leaf: `core/router`, `core/state`, `core/signal`,
