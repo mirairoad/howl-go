@@ -2043,6 +2043,63 @@ bug first or would have been:
   proves the archives of a build nobody runs, and sweeps the ones in use.
 - The twin is in no other build, so nothing notices when it stops compiling.
   `howl check` now builds the tree a second time with the tag.
+## Go 1.27, and what the `go` line is for
+
+`go.mod` said `go 1.25.0`. That line is a floor, not a pin: a machine with Go
+1.27 installed already built everything here with 1.27, and the payload figures
+in the README (8.3 MB raw, 2.27 MB gzipped) were measured that way. But a
+machine with an older Go downloads exactly the floor, and CI reads its version
+from the same line — so the tests ran on 1.25.0, and so did every build on a
+laptop that had not been upgraded. The floor was the version in use wherever
+nobody had chosen one.
+
+It is now `go 1.27.0` with `toolchain go1.27.4`, in all eight modules. An
+application that upgrades howl-go has its own floor raised with it, and the
+toolchain fetched if it is missing; the one place that does not happen by
+itself is an environment with `GOTOOLCHAIN=local` — the official Docker images
+set it — where the image has to be 1.27.
+
+What it buys, `core/app`'s benchmarks, 1.25.0 against 1.27.4, six interleaved
+runs on an M1 Pro:
+
+| | 1.25.0 | 1.27.4 | |
+|---|---|---|---|
+| `PageSimple` | 1.27 µs | 1.13 µs | −10.8% |
+| `RouteTable/routes=128` | 2.74 µs | 2.44 µs | −11.0% |
+| `Context` | 1.55 µs | 1.39 µs | −10.2% |
+| `Static` | 1.46 µs | 1.36 µs | −7.3% |
+| `PageComplex` | 15.4 µs | 15.2 µs | −1.4% |
+| `MiddlewareChain/compress` | 81.7 µs | 50.4 µs | **−38.3%** |
+| `Loopback/simple` | 58.7 µs | 58.9 µs | no difference |
+| geomean, all nineteen | | | −8.1% |
+
+Allocations per operation are identical everywhere except the loopback pair,
+which gained two. The compress figure is `compress/flate`, which the 1.27
+notes say got faster and which is most of what that middleware does. The ten
+percent on small requests was not broken down further; the notes credit a new
+collector in 1.26 and size-specialised allocation in 1.27. A real request over
+a socket is dominated by the socket, and does not move.
+
+What it costs is in the browser, and it is not small:
+
+| `views.wasm`, toy_app | raw | gzipped |
+|---|---|---|
+| Go 1.25.0 | 6.68 MB | 1.83 MB |
+| Go 1.26.11 | 7.33 MB | 1.98 MB |
+| Go 1.27.4 | 8.34 MB | 2.25 MB |
+| Go 1.27.4, `GOEXPERIMENT=nojsonv2` | 7.40 MB | 2.00 MB |
+
+A quarter of a megabyte of that is `encoding/json` being backed by its v2
+implementation as of 1.27. The opt-out works today and is announced as
+temporary, so it is not set anywhere: a build flag that will stop existing is
+not a way to hold a number. The server binary grew from 19.1 to 20.4 MB.
+Builds are not faster — a cold build 4.8 s then and 4.9 s now, a one-page
+rebuild 97 ms then and 105 ms now.
+
+One behaviour changed underneath, and it arrives with the toolchain whatever
+the `go` line says: since 1.26 `ServeMux` redirects `/static` to `/static/`
+with a 307, where it used to send a 301. `RedirectTrailingSlash` is the
+framework's own redirect and still answers 301. Go 1.27 also requires macOS 13.
 
 ## 17. Open questions
 

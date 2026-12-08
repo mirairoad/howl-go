@@ -1,9 +1,11 @@
 module github.com/mirairoad/howl-go/examples/toy_app/desktop
 
-go 1.25.0
+go 1.27.0
+
+toolchain go1.27.4
 
 require (
-	github.com/mirairoad/howl-go v0.0.0
+	github.com/mirairoad/howl-go v0.3.0
 	github.com/mirairoad/howl-go/desktop v0.0.0
 )
 
