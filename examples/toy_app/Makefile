@@ -1,10 +1,10 @@
-.PHONY: all routes wasm run slow static desktop run-desktop clean
+.PHONY: all routes wasm compress run slow static desktop run-desktop clean
 
 MODULE  := github.com/mirairoad/howl-go/examples/toy_app
 BIN     := toy_app
 DESKTOP := toy_desktop
 
-all: routes wasm
+all: routes wasm compress
 	go build -o $(BIN) .
 
 # Crawl client/pages and regenerate the route table.
@@ -15,6 +15,13 @@ routes:
 wasm: routes
 	GOOS=js GOARCH=wasm go build -o client/public/views.wasm ./wasm
 	install -m 644 "$$(go env GOROOT)/lib/wasm/wasm_exec.js" client/public/wasm_exec.js
+
+# A Brotli copy of everything in client/public worth one, for the static handler
+# to serve instead of gzip. After the wasm build, since that is what it
+# compresses, and before `go build`, since the copies are embedded with
+# everything else. A file that has not changed is not compressed again.
+compress: wasm
+	go run github.com/mirairoad/howl-go/core/cmd/precompress client/public
 
 run: all
 	./$(BIN)
@@ -36,5 +43,5 @@ run-desktop: desktop
 	./$(DESKTOP)
 
 clean:
-	rm -f $(BIN) $(DESKTOP) client/public/views.wasm client/public/wasm_exec.js
+	rm -f $(BIN) $(DESKTOP) client/public/views.wasm client/public/wasm_exec.js client/public/*.br
 	rm -rf dist

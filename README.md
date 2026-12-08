@@ -335,7 +335,7 @@ the path through `router.Lookup`, exactly as the server does:
 | steady-state render | **0.08 ms** |
 | bytes per navigation | **0** — server not contacted |
 | works for never-visited routes | **yes** (a prefetch cache cannot) |
-| `client/public/views.wasm` | 8.3 MB raw, **2.27 MB gzipped** |
+| `client/public/views.wasm` | 8.3 MB raw, 2.27 MB gzipped, **1.66 MB Brotli** |
 
 This is the thing a JS framework structurally cannot do: one component
 definition, server-rendered for SEO and client-rendered for interaction, no

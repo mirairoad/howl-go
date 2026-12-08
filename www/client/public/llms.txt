@@ -50,6 +50,7 @@ Components never branch on which one is happening. One switch in `core/app` does
 | `core/cmd/fsapis` | endpoint tree → route table + typed client (build time) |
 | `core/cmd/fsroutes` | directory tree → generated route table (build time) |
 | `core/cmd/mddocs` | Markdown → templ pages (build time) |
+| `core/cmd/precompress` | Brotli copies of static files, served by `/static/` (build time) |
 | `db` | optional document store: `db.Doc` envelope, filter grammar, `db.Service[T]`. **Not part of `core/`** — nothing in the framework imports it |
 | `db/pg` | Postgres backend: JSONB + promoted generated columns, over `database/sql` |
 | `db/memdb` | the same contract over a map — the test double, and what the conformance suite runs on everywhere |
@@ -136,12 +137,21 @@ Build pipeline — **always in this order**:
 ```bash
 go run github.com/mirairoad/howl-go/core/cmd/fsroutes -module example.com/myapp/client/pages
 go tool templ generate
+GOOS=js GOARCH=wasm go build -o client/public/views.wasm ./wasm       # only with .client routes
+go run github.com/mirairoad/howl-go/core/cmd/precompress client/public  # release builds: Brotli copies
 go build .
 ```
 
 `fsroutes` must run before `templ generate`, and both before `go build`. Put them in a
 Makefile; every example in the repo does. `-module` is the *import path* of the page
 directory, not a filesystem path.
+
+`precompress` writes `views.wasm.<hash>.br` beside each static file worth compressing, and
+`/static/` serves it to clients that accept `br` (1.66 MB instead of gzip's 2.27 for the
+example's wasm). It must run **after** the wasm build and **before** `go build`, which
+embeds the copies. A copy is named for the bytes it was made from, so a stale one is never
+served — do not rename them, and do not add `.br` files by hand. They are build output:
+gitignore `*.br`.
 
 ### The dev loop
 
@@ -1017,8 +1027,9 @@ browser's payload and requires both to be identical, and different from an empty
 `test/e2e` then runs the real binary in Chromium and holds `howlRender`'s bytes against the
 server's `X-Partial` response.
 
-Cost: ~8.3 MB raw / 2.27 MB gzipped — `examples/toy_app`, at the
-`gzip.BestCompression` level `core/app/static.go` serves at. For scale, React
+Cost: ~8.3 MB raw / 2.27 MB gzipped / 1.66 MB Brotli — `examples/toy_app`, at the
+`gzip.BestCompression` level `core/app/static.go` serves at and the quality-11 copy
+`core/cmd/precompress` makes at build time. For scale, React
 19's production client runtime is 99.2 kB gzipped and Vue 3.5's is 40.0 kB, both
 before any application code. Lazy-loaded only for routes in `howl.config.wasm`.
 Do not put it on the critical path of a public page.

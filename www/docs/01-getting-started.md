@@ -56,7 +56,7 @@ go tool templ generate
 go build .
 ```
 
-The example apps wrap this in a `Makefile`; `make` runs all three steps.
+The example apps wrap this in a `Makefile`; `make` runs all three steps. An app with `.client` routes has two more between the second and third: the wasm build, and [`precompress`](/docs/http), which makes the Brotli copies `/static/` serves.
 
 ## What you get
 

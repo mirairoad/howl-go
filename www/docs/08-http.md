@@ -215,7 +215,29 @@ Compression happens **once per file** and is kept. That is the difference that m
 | `StaticImmutable: app.Hashed` | for files you hashed yourself at build time |
 | `Dev: true` | notice when a file changes on disk, for a directory instead of an `embed.FS` |
 
-The gzipped representation carries its own ETag (`"abc…-gz"`). Two representations sharing a validator is how a cache ends up serving compressed bytes to a client that asked for plain.
+Each representation carries its own ETag (`"abc…-gz"`, `"abc…-br"`). Two sharing a validator is how a cache ends up serving compressed bytes to a client that asked for plain.
+
+### Brotli, made at build time
+
+gzip is made when the server starts. Brotli is made when you build:
+
+```bash
+go run github.com/mirairoad/howl-go/core/cmd/precompress client/public
+```
+
+Run it after the wasm build and before `go build`. It leaves a copy beside each file worth compressing, and the static handler serves that copy to any client that asks for `br`:
+
+| `views.wasm`, the example app | size |
+|---|---|
+| as built | 8.34 MB |
+| gzip, best | 2.27 MB |
+| Brotli, quality 11 | **1.66 MB** |
+
+It is a build step rather than something the server does for two reasons. Quality 11 takes 16 seconds on that file, which is fine once per build and not at startup; and Go's standard library has no Brotli encoder, so compressing in the server would put a compression library in every application's binary. As a tool it is a dependency of the tool only. `-quality 9` gets to 1.88 MB in under a second if the build time matters more.
+
+The copy is named for the bytes it was made from — `views.wasm.9f8c2a1b3c4d5e6f.br`, the same hash as the ETag — and the handler looks for exactly that name. So a copy left over from an earlier build is never served: rebuild the wasm, skip this step, and the server falls back to gzip instead of handing out yesterday's binary. Running it again replaces stale copies and leaves current ones alone.
+
+Browsers ask for `br` only over HTTPS, so on a plain-HTTP origin other than `localhost` everyone still gets gzip. Under `howl dev` it is not used at all.
 
 ### Content-hashed URLs
 
