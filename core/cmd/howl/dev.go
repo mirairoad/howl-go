@@ -38,6 +38,8 @@ func dev(args []string) error {
 	pre := fset.String("pre", "", "shell command to run before generating routes (e.g. a Markdown step)")
 	poll := fset.Duration("poll", 300*time.Millisecond, "filesystem poll interval")
 	appArgs := fset.String("args", "", "arguments passed to the built binary")
+	cacheDir := fset.String("cache", "", `build cache for dev builds; "off" builds in Go's own, which is never collected (default: howl-go in the user cache directory)`)
+	cacheMax := fset.String("cache-max", "2GB", "size the dev build cache is collected back under")
 	fset.Parse(args)
 
 	console.Setup(console.Options{})
@@ -50,6 +52,10 @@ func dev(args []string) error {
 		if *module, err = derivePagesImport(abs, *pagesDir); err != nil {
 			return err
 		}
+	}
+	maxCache, err := parseSize(*cacheMax)
+	if err != nil {
+		return fmt.Errorf("-cache-max: %w", err)
 	}
 
 	d := &devServer{
@@ -65,6 +71,7 @@ func dev(args []string) error {
 		ready:     make(chan struct{}),
 		firstPass: true,
 		revision:  time.Now().UnixMilli(),
+		cache:     openBuildCache(*cacheDir, maxCache, devSession{Root: abs, Pkg: *pkg}),
 	}
 	if d.childAddr, err = freePort(); err != nil {
 		return err
@@ -76,6 +83,9 @@ func dev(args []string) error {
 	if err := os.MkdirAll(filepath.Dir(d.binary), 0o755); err != nil {
 		return err
 	}
+
+	d.cache.register(ctx)
+	defer d.cache.unregister()
 
 	go d.serve(ctx, *addr)
 	slog.Info("howl dev",
@@ -100,6 +110,8 @@ type devServer struct {
 	childAddr           string
 	appArgs             []string
 	firstPass           bool
+	cache               *buildCache
+	afterPre            map[string]stamp // the tree as -pre left it; nil when the last build ran none
 
 	mu       sync.Mutex
 	child    *exec.Cmd
@@ -161,6 +173,9 @@ func (d *devServer) watch(ctx context.Context, every time.Duration) {
 			continue
 		}
 		d.rebuild(reason(changed, d.root))
+		if d.afterPre != nil {
+			prev = d.afterPre
+		}
 	}
 }
 
@@ -273,16 +288,13 @@ func (d *devServer) staticChanged(changed []string) {
 
 func (d *devServer) rebuild(why string) {
 	start := time.Now()
+	d.afterPre = nil
+	d.cache.beforeBuild()
 	steps := []struct {
 		name string
 		run  func() ([]byte, error)
 	}{
-		{"pre", func() ([]byte, error) {
-			if d.pre == "" {
-				return nil, nil
-			}
-			return d.command("sh", "-c", d.pre)
-		}},
+		{"pre", d.runPre},
 		{"routes", func() ([]byte, error) {
 			return d.command("go", "run", "github.com/mirairoad/howl-go/core/cmd/fsroutes",
 				"-dir", d.relative(d.pages), "-module", d.module,
@@ -313,6 +325,7 @@ func (d *devServer) rebuild(why string) {
 		d.buildErr = step.name + ": " + msg
 		d.mu.Unlock()
 		d.broadcast("build-error")
+		d.cache.buildFailed()
 		return
 	}
 
@@ -335,6 +348,24 @@ func (d *devServer) rebuild(why string) {
 		d.broadcast("build-ok")
 	}
 	d.bump()
+	d.cache.afterBuild()
+}
+
+// runPre runs the -pre command, then records the tree as it left it.
+//
+// A generation step writes into the tree being watched — the docs site's
+// writes thirteen .templ files — and seen as a change that is a rebuild, which
+// runs the step, which writes them again: 55 rebuilds in 45 s from one edit,
+// and it never stopped. What the step wrote is this build's input, not the
+// next one's cause. So is a save that landed while it ran, since every later
+// step reads the tree after this scan; a save after it is still a change.
+func (d *devServer) runPre() ([]byte, error) {
+	if d.pre == "" {
+		return nil, nil
+	}
+	out, err := d.command("sh", "-c", d.pre)
+	d.afterPre = d.scan()
+	return out, err
 }
 
 // buildWasm follows the framework's conventional ./wasm package when it is
@@ -351,7 +382,7 @@ func (d *devServer) buildWasm() ([]byte, error) {
 	}
 	cmd := exec.Command("go", "build", "-o", filepath.Join(d.static, "views.wasm"), "./wasm")
 	cmd.Dir = d.root
-	cmd.Env = append(os.Environ(), "GOOS=js", "GOARCH=wasm")
+	cmd.Env = append(append(os.Environ(), d.cache.env()...), "GOOS=js", "GOARCH=wasm")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return out, err
@@ -374,6 +405,9 @@ func (d *devServer) buildWasm() ([]byte, error) {
 func (d *devServer) command(name string, args ...string) ([]byte, error) {
 	cmd := exec.Command(name, args...)
 	cmd.Dir = d.root
+	// Every step builds in the dev server's own cache — the -pre command too,
+	// since a generation step is usually a `go run` of its own.
+	cmd.Env = append(os.Environ(), d.cache.env()...)
 	return cmd.CombinedOutput()
 }
 

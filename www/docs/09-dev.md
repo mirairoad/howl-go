@@ -117,6 +117,30 @@ It is part of the dev client served from `/_howl/alive.js`, so it exists only
 when `howl dev` is in front. A production build has neither the panel nor the
 `/_howl/routes.json` endpoint it reads.
 
+## The build cache is the dev server's own, and it has a ceiling
+
+Go keeps every package it has ever compiled, and trims an entry only after five days unused. Run a few dozen times a day that is nothing. The dev server runs it on every save, and each save leaves behind a new archive of every package downstream of the edit — including the one that `//go:embed`s `client/public`, which holds `views.wasm`, which that same save rewrote.
+
+Measured on the example app: **7.7 MB per saved page**, 6.7 MB of it that one archive. Nothing reads any of it again and Go holds it for five days, so a few hundred saves a day is tens of gigabytes. An app that embeds its assets from `package main` re-archives all of them on every save of anything.
+
+So `howl dev` does not build in Go's cache. It builds in its own, and collects it:
+
+| | |
+|---|---|
+| where | `howl-go/build` in the user cache directory — `~/Library/Caches` on macOS, `~/.cache` on Linux, `%LocalAppData%` on Windows |
+| shared by | every project and every checkout, so the standard library is compiled once, not once per worktree |
+| ceiling | `-cache-max`, 2 GB by default |
+| when over it | the next rebuild collects: everything no running dev server's build uses is deleted |
+| cost | about 100 ms on that one rebuild, and the sweep itself runs after the browser has reloaded |
+
+The first build into a new cache compiles the standard library for the host and for wasm — about ten seconds, once, and the log says so. After a collection the example app's cache is back to its 280 MB of live packages and the next rebuild takes what every rebuild takes.
+
+Two dev servers on one cache keep each other's packages: each leaves a heartbeat file beside the cache, and whichever collects asks Go what the others need before deleting anything.
+
+`-cache off` builds in Go's own cache and collects nothing, which is what every version before this did. `-cache <dir>` puts the cache somewhere else. Deleting the directory is always safe; the next build fills it again.
+
+**If a disk is already full from an older version**, the space is in Go's cache, not this one: `go clean -cache` frees it at once. Left alone, Go trims those entries itself once they are five days old, the next time any `go` command runs.
+
 ## Flags
 
 ```
@@ -129,6 +153,8 @@ when `howl dev` is in front. A production build has neither the panel nor the
 -pre      shell command to run before generating routes
 -poll     filesystem poll interval (default 300ms)
 -args     arguments passed to the built binary
+-cache    build cache directory, or "off" for Go's own (default: howl-go in the user cache directory)
+-cache-max  size the build cache is collected back under (default "2GB")
 ```
 
 `-module` is derived by finding the nearest `go.mod` above `-dir` and joining the path back down, so an app inside a larger module works without the flag.
@@ -138,6 +164,8 @@ when `howl dev` is in front. A production build has neither the panel nor the
 ```bash
 howl dev -dir www -addr :9001 -pre "go run github.com/mirairoad/howl-go/core/cmd/mddocs"
 ```
+
+What a `-pre` step writes is never the next change. The tree is scanned again the moment the step returns, and the watcher carries on from there — otherwise a step that writes thirteen `.templ` files is thirteen changes, which is a rebuild, which runs the step. A save of your own that lands later in the same build is still seen.
 
 ## Why polling
 

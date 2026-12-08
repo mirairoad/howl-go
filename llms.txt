@@ -121,6 +121,13 @@ overlay in the page. CSS edits skip the rebuild and swap the stylesheet in place
 
 There is **no HMR** — Go cannot hot-swap a linked binary. Do not claim otherwise.
 
+`howl dev` builds in **its own Go build cache** (`howl-go/build` in the user cache
+directory, shared by every project), not Go's, and collects it back under `-cache-max`
+(2 GB) by deleting whatever no running dev server's build uses. Go's own cache keeps each
+save's archives for five days — 7.7 MB per save on the example app — which fills disks.
+Do not set `GOCACHE` for it, do not add a `go clean -cache` step to a Makefile to
+compensate, and do not suggest `-cache off` unless asked: that is the old behaviour.
+
 The app needs no dev-mode code: `app.New` reads `HOWL_ADDR`, `HOWL_PUBLIC_DIR`
 (serve /static/ from disk) and `HOWL_DEV` (publish the live endpoint), all set by
 the dev server and unset otherwise.
