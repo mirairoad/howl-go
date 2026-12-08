@@ -2,6 +2,7 @@ package router
 
 import (
 	"context"
+	"strings"
 	"testing"
 )
 
@@ -76,5 +77,20 @@ func TestRawRoutesAreDerivedFromTheTable(t *testing.T) {
 	}
 	if RawRoutes([]Route{{Pattern: "/"}}) != nil {
 		t.Error("a table with no raw route should publish nothing")
+	}
+}
+
+// The browser's table has no Page for a route the server renders. A renderer
+// that forgets to check rt.Client must get an error to report, not a nil call:
+// a panic in a js.FuncOf callback ends the wasm instance and every Mount in it.
+func TestComponentOfARouteWithoutMarkupIsAnErrorNotAPanic(t *testing.T) {
+	rt := Route{Pattern: "/about", Label: "About"}
+	var sb strings.Builder
+	err := rt.Component().Render(context.Background(), &sb)
+	if err == nil || !strings.Contains(err.Error(), "/about") {
+		t.Fatalf("err = %v; want one naming the route", err)
+	}
+	if sb.Len() != 0 {
+		t.Fatalf("wrote %q for a route with no markup", sb.String())
 	}
 }

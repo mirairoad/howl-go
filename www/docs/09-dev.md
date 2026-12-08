@@ -202,6 +202,6 @@ Changes are detected by walking the tree every 300 ms and comparing modification
 
 Walking a few hundred files costs well under a millisecond, and it keeps the module's dependency count where it is. It also sidesteps the thing that makes filesystem events fiddly: most editors save by writing a temporary file and renaming it over the original, which arrives as *delete then create* rather than *write*, and needs special handling per platform. Raise `-poll` if the walk ever shows up in a profile.
 
-Generated files — `*_templ.go`, `fsroutes_gen.go`, `docs_gen.go`, `*.wasm` — are excluded from the watch. Without that, generating the route table changes a file, which triggers a rebuild, which generates the route table.
+Generated files — `*_templ.go`, `fsroutes_gen.go`, `fsroutes_wasm_gen.go`, `docs_gen.go`, `*.wasm` — are excluded from the watch. Without that, generating the route table changes a file, which triggers a rebuild, which generates the route table.
 
 A save that touches several files produces one rebuild: the watcher keeps re-scanning until the tree stops moving before it starts.

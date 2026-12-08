@@ -7,6 +7,7 @@ package router
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"html"
 	"io"
 	"regexp"
@@ -93,6 +94,16 @@ func (r Route) HeadParts(ctx context.Context, fallback string) (title, rest stri
 // Component composes the layout chain around the page. Layouts receive the
 // inner tree as templ children, so `layout.templ` is written the obvious way.
 func (r Route) Component() templ.Component {
+	if r.Page == nil {
+		// The browser's table (fsroutes_wasm_gen.go) carries the markup of
+		// .client routes only. A renderer that asks for any other route's has
+		// skipped the `rt.Client` check — and the answer to that is an error it
+		// can report, not a nil call that takes the whole wasm instance, and
+		// every Mount running in it, down with one panic.
+		return templ.ComponentFunc(func(context.Context, io.Writer) error {
+			return errors.New("router: " + r.Pattern + " has no markup in this build: only .client routes are compiled into the browser's table, and the server renders the rest")
+		})
+	}
 	c := r.Page()
 	for i := len(r.Layouts) - 1; i >= 0; i-- {
 		c = wrap(r.Layouts[i], c)
