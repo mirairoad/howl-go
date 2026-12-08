@@ -239,10 +239,28 @@ func browser(t *testing.T) (context.Context, context.CancelFunc) {
 	if p := os.Getenv("HOWL_CHROME"); p != "" {
 		opts = append(opts, chromedp.ExecPath(p))
 	}
-	actx, acancel := chromedp.NewExecAllocator(context.Background(), opts...)
-	ctx, cancel := chromedp.NewContext(actx)
-	ctx, tcancel := context.WithTimeout(ctx, 2*time.Minute)
-	return ctx, func() { tcancel(); cancel(); acancel() }
+
+	// Chromium on a CI runner sometimes starts and says nothing. chromedp waits
+	// twenty seconds for the DevTools address and gives up — "websocket url
+	// timeout reached" — which failed this suite twice running on a commit
+	// whose two descendants passed it in the same minute, on the same image.
+	// A browser that never came up has run none of the test, so starting
+	// another is not retrying a failure; and a Run with no actions is how
+	// chromedp is asked to start one.
+	var err error
+	for attempt := 1; attempt <= 3; attempt++ {
+		actx, acancel := chromedp.NewExecAllocator(context.Background(), opts...)
+		ctx, cancel := chromedp.NewContext(actx)
+		if err = chromedp.Run(ctx); err == nil {
+			ctx, tcancel := context.WithTimeout(ctx, 2*time.Minute)
+			return ctx, func() { tcancel(); cancel(); acancel() }
+		}
+		cancel()
+		acancel()
+		t.Logf("the browser did not start, attempt %d of 3: %v", attempt, err)
+	}
+	t.Fatalf("no browser after three attempts: %v", err)
+	return nil, nil
 }
 
 // waitReady returns once app.js will render locally: the binary's main() has
