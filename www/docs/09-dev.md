@@ -68,6 +68,35 @@ The dev server configures the app through three environment variables, which `co
 
 None of them are set unless the dev server sets them, and `Config.PublicDir` / `Config.Addr` do the same thing in code if you would rather be explicit.
 
+## The dev build leaves your static files out
+
+Serving `/static/` from disk makes the embedded copy dead weight: compiled into a binary that never opens it. It was also the most expensive thing in the build. `client/public` holds `views.wasm`, a page save rewrites `views.wasm`, and so every page save compiled the whole directory into an archive and linked it into the binary again.
+
+So the dev server builds with one tag, `-tags howldev`, and the file that embeds `client/public` has a twin:
+
+```go
+// client/assets.go
+//go:build !howldev
+
+//go:embed public
+var publicFS embed.FS
+
+func Public() fs.FS { sub, _ := fs.Sub(publicFS, "public"); return sub }
+```
+
+```go
+// client/assets_dev.go
+//go:build howldev
+
+func Public() fs.FS { return os.DirFS(os.Getenv("HOWL_PUBLIC_DIR")) }
+```
+
+`client.Public()` is the embedded copy in a release build and the live directory under `howl dev`, so code that reads a static file through it — the docs site serves `/llms.txt` that way — works in both without knowing which it is. Nothing but `howl dev` sets the tag; `go build`, `make` and `howl package` embed exactly as before.
+
+`howl_scaffold kind="assets"` writes the pair. An application that still embeds `client/public` anywhere else gets a warning from `howl check`, `embed-in-dev`, on the line that does it. `howl check` also compiles the tree with the tag, since the twin is in no other build and would otherwise rot unnoticed.
+
+Measured on the example app, same dev server, eight page saves each way: **7.68 MB of build cache per save with the embed, 1.25 MB without**, and the dev binary 17.4 MB against 10.7 MB. Rebuild time did not move — 1037 ms and 1018 ms, inside the noise. This is about the disk, not the clock.
+
 ## The client half — one message, two jobs
 
 `app.js` loads the dev client only when the shell publishes a `live` endpoint:
@@ -121,7 +150,7 @@ when `howl dev` is in front. A production build has neither the panel nor the
 
 Go keeps every package it has ever compiled, and trims an entry only after five days unused. Run a few dozen times a day that is nothing. The dev server runs it on every save, and each save leaves behind a new archive of every package downstream of the edit — including the one that `//go:embed`s `client/public`, which holds `views.wasm`, which that same save rewrote.
 
-Measured on the example app: **7.7 MB per saved page**, 6.7 MB of it that one archive. Nothing reads any of it again and Go holds it for five days, so a few hundred saves a day is tens of gigabytes. An app that embeds its assets from `package main` re-archives all of them on every save of anything.
+Measured on the example app before it had the pair above: **7.7 MB per saved page**, 6.7 MB of it that one archive. Nothing reads any of it again and Go holds it for five days, so a few hundred saves a day is tens of gigabytes. An app that embeds its assets from `package main` re-archives all of them on every save of anything. Without the embed it is 1.25 MB a save — slower, and still every save, still for five days.
 
 So `howl dev` does not build in Go's cache. It builds in its own, and collects it:
 

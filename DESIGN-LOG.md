@@ -1918,10 +1918,10 @@ standard library compiled for the host and for wasm is 280 MB of it, and a
 checkout per branch is an ordinary way to work. Ten worktrees would be 2.8 GB
 of the same archives, and ten ten-second first builds.
 
-**A build tag that drops the embed in dev.** It removes most of the growth and
-none of the mechanism: the page's own archives still accumulate for five days,
-and it only works in applications that adopt it. Still worth having, for the
-link time alone — it is in the open questions.
+**Only dropping the embed from the dev build.** It removes most of the growth
+and none of the mechanism: the page's own archives still accumulate for five
+days, and it only works in applications that adopt it. It was done as well —
+below — but it could not be the fix.
 
 ### One cache, owned, with a ceiling
 
@@ -1985,14 +1985,67 @@ save that lands while it runs, because every later step reads the tree after
 the scan — and a save after that is still a change, which a blanket "ignore
 whatever moved during the build" would have swallowed.
 
+### The embed leaves the dev build
+
+The ceiling bounds the damage; it does not explain why a one-line edit to a page
+wrote 6.7 MB. The dev server serves `/static/` from `HOWL_PUBLIC_DIR`. The copy
+of `client/public` that `//go:embed` compiles into the binary is never opened
+there, and it was the most expensive thing in the build.
+
+It is gone from the dev build, by the only means Go has for leaving a file out:
+a build tag. `howl dev` builds with `-tags howldev`. The embed lives in
+`client/assets.go` behind `//go:build !howldev`, and `client/assets_dev.go` is
+its twin:
+
+```go
+func Public() fs.FS { return os.DirFS(os.Getenv("HOWL_PUBLIC_DIR")) }
+```
+
+Same dev server, same app, eight page saves each way:
+
+| | embedded | the pair |
+|---|---|---|
+| build cache per save | 7.68 MB | 1.25 MB |
+| the dev binary | 17.4 MB | 10.7 MB |
+| rebuild, median | 1037 ms | 1018 ms |
+
+A sixth of the disk. The link was expected to get faster and did not, not
+measurably: copying 6.7 MB into a binary is not what a rebuild spends its
+second on.
+
+**A convention, not a trick.** `go build -overlay` could have stripped the
+directive from whatever file an application happened to put it in, with nobody
+adopting anything. It would also have left the variable an empty `embed.FS` in
+dev and nowhere else, which is the kind of difference this framework exists to
+not have: converting the docs site turned one up immediately, a handler serving
+`/llms.txt` straight out of the embedded FS, which under an overlay would have
+been a 404 in development only. With the twin, `client.Public()` is the
+embedded copy in a release and the live directory under the dev server, and
+that handler did not need to know. So the framework says where the embed goes —
+it already did, for the desktop shell, which is why the file is called
+`client/assets.go` — and the scaffold writes both halves, because the half
+nobody would write unprompted is a second file behind a tag only one command
+sets.
+
+**`howl check` reports the ones that have not moved.** `embed-in-dev`, a
+warning on the directive's own line: an application is correct either way, and
+only its disk pays. The three in this repository moved; two of them embedded
+from `main.go`.
+
+**The tag has to be everywhere the dev build is.** Three places, and each was a
+bug first or would have been:
+
+- `-tags` on the command line replaces the one in `GOFLAGS`; it does not add to
+  it. An application built with a tag of its own would have lost it under the
+  dev server only. `devTags` merges them, and its test caught the first
+  version dropping the single-dash spelling.
+- The cache collector proves what is live with `go list`. Without the tag it
+  proves the archives of a build nobody runs, and sweeps the ones in use.
+- The twin is in no other build, so nothing notices when it stops compiling.
+  `howl check` now builds the tree a second time with the tag.
+
 ## 17. Open questions
 
-- **The embed in dev.** `//go:embed public` is compiled into a binary that, under
-  `howl dev`, serves the same files from disk and never opens the copy. It is
-  6.7 of the example's 7.7 MB per save and a share of every link. A `howldev`
-  build tag with a scaffolded pair of `assets.go` files would remove it, at the
-  cost of a convention applications have to adopt. The cache has a ceiling
-  either way; this would make it fill seven times slower.
 
 - **TinyGo** — would it bring 1.71 MB gzipped down to the 200–800 KB range, and
   does templ's generated code survive its reflection limits?

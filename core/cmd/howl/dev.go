@@ -302,7 +302,7 @@ func (d *devServer) rebuild(why string) {
 		}},
 		{"templ", func() ([]byte, error) { return d.command("go", "tool", "templ", "generate") }},
 		{"wasm", d.buildWasm},
-		{"build", func() ([]byte, error) { return d.command("go", "build", "-o", d.binary, d.pkg) }},
+		{"build", func() ([]byte, error) { return d.command("go", "build", "-tags", devTags(), "-o", d.binary, d.pkg) }},
 	}
 
 	for _, step := range steps {
@@ -380,7 +380,7 @@ func (d *devServer) buildWasm() ([]byte, error) {
 	if err := os.MkdirAll(d.static, 0o755); err != nil {
 		return nil, err
 	}
-	cmd := exec.Command("go", "build", "-o", filepath.Join(d.static, "views.wasm"), "./wasm")
+	cmd := exec.Command("go", "build", "-tags", devTags(), "-o", filepath.Join(d.static, "views.wasm"), "./wasm")
 	cmd.Dir = d.root
 	cmd.Env = append(append(os.Environ(), d.cache.env()...), "GOOS=js", "GOARCH=wasm")
 	out, err := cmd.CombinedOutput()
@@ -400,6 +400,32 @@ func (d *devServer) buildWasm() ([]byte, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+// devTag marks a build as the dev server's. One thing reads it: the file that
+// embeds client/public is constrained to !howldev, and its twin hands back the
+// directory instead.
+//
+// The dev server serves /static/ from disk, so the embedded copy is compiled
+// in and never opened — and it is not small or cheap. client/public holds
+// views.wasm, which every page save rewrites, so every page save archived the
+// whole directory again: 6.7 of the example app's 7.7 MB of build cache per
+// save, and the same bytes copied into the binary by the linker each time.
+const devTag = "howldev"
+
+// devTags is the -tags value for every dev build: devTag, and whatever GOFLAGS
+// already asked for. A -tags on the command line replaces the one in GOFLAGS
+// rather than adding to it, and an application built with a tag of its own
+// would silently lose it under the dev server only.
+func devTags() string {
+	tags := []string{devTag}
+	for _, flag := range strings.Fields(os.Getenv("GOFLAGS")) {
+		// -tags and --tags are the same flag to the go command.
+		if rest, ok := strings.CutPrefix(strings.TrimLeft(flag, "-"), "tags="); ok && rest != "" {
+			tags = append(tags, rest)
+		}
+	}
+	return strings.Join(tags, ",")
 }
 
 func (d *devServer) command(name string, args ...string) ([]byte, error) {

@@ -35,6 +35,8 @@ type request struct {
 
 func scaffold(root string, req request) (string, error) {
 	switch req.Kind {
+	case "assets":
+		return scaffoldAssets(root)
 	case "collection":
 		return scaffoldCollection(root, cmp.Or(req.Name, req.Path), req.Fields)
 	case "store":
@@ -49,8 +51,94 @@ func scaffold(root string, req request) (string, error) {
 	case "endpoint":
 		return scaffoldEndpoint(root, req.Path, req.Name, req.Method, req.Roles)
 	}
-	return "", fmt.Errorf("scaffold: kind must be \"page\", \"endpoint\", \"store\" or \"collection\", got %q", req.Kind)
+	return "", fmt.Errorf("scaffold: kind must be \"page\", \"endpoint\", \"store\", \"collection\" or \"assets\", got %q", req.Kind)
 }
+
+// scaffoldAssets writes the two files that hold an application's static
+// files: client/assets.go, which embeds client/public, and client/assets_dev.go,
+// which under `howl dev` returns the directory instead.
+//
+// It is a pair because the dev server never opens the embedded copy and pays
+// for it anyway — see devTag. And it is a scaffold because the half that is not
+// guessable is the half nobody would write unprompted: a second file, behind a
+// build tag only one command sets, whose whole body is one line.
+func scaffoldAssets(root string) (string, error) {
+	const embed, twin = "client/assets.go", "client/assets_dev.go"
+	if _, err := os.Stat(filepath.Join(root, twin)); err == nil {
+		return "", fmt.Errorf("scaffold: %s already exists", twin)
+	}
+	wrote := "client/assets.go and client/assets_dev.go"
+	switch existing, err := os.ReadFile(filepath.Join(root, embed)); {
+	case err != nil:
+		if err := write(filepath.Join(root, embed), assetsFile); err != nil {
+			return "", err
+		}
+	case devConstraintRe.Match(existing):
+		// The application that already kept its embed here, for a desktop
+		// shell, and has now constrained it: it needs only the other half.
+		wrote = twin
+	default:
+		// Writing the twin beside an unconstrained file would be two Public
+		// functions in one build. Nor is a scaffold the thing to edit a file
+		// somebody wrote: it says what the one line is.
+		return "", fmt.Errorf("scaffold: %s exists and is compiled into every build; "+
+			"make //go:build !howldev its first line, then scaffold again for %s", embed, twin)
+	}
+	if err := write(filepath.Join(root, twin), assetsDevFile); err != nil {
+		return "", err
+	}
+	return "wrote " + wrote + "\n\n" +
+		"Pass client.Public() to app.Config{Public: …}, and delete any other //go:embed of client/public —\n" +
+		"`howl check` reports one as embed-in-dev. Nothing else changes: `go build` embeds the files as before,\n" +
+		"and only `howl dev`, which builds with -tags howldev, reads them from disk.", nil
+}
+
+const assetsFile = `//go:build !howldev
+
+// Package client holds the application's browser-side assets. The embed lives
+// here, one directory above public/, because go:embed refuses a ".." path and
+// every binary that serves the files — the server, a desktop shell — needs the
+// same ones.
+package client
+
+import (
+	"embed"
+	"io/fs"
+)
+
+//go:embed public
+var publicFS embed.FS
+
+// Public is client/public rooted at its own directory, ready for
+// app.Config.Public.
+func Public() fs.FS {
+	sub, err := fs.Sub(publicFS, "public")
+	if err != nil {
+		panic(err) // the path is a compile-time constant; this cannot fail
+	}
+	return sub
+}
+`
+
+const assetsDevFile = `//go:build howldev
+
+package client
+
+import (
+	"io/fs"
+	"os"
+)
+
+// Public under "howl dev" is the directory itself, not a copy of it.
+//
+// The dev server builds with -tags howldev and serves /static/ from
+// HOWL_PUBLIC_DIR, so an embedded copy would be compiled into a binary that
+// never opens it — and compiled again on every save that rebuilds views.wasm,
+// which lives in that directory. Nothing but "howl dev" sets the tag.
+func Public() fs.FS {
+	return os.DirFS(os.Getenv("HOWL_PUBLIC_DIR"))
+}
+`
 
 // scaffoldCollection writes a db collection: the document struct, the two
 // optional hooks, and the constructor that creates the table.

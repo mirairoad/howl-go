@@ -23,7 +23,8 @@ import (
 // server runs it on every save, and every save leaves a new archive of each
 // package downstream of the edit — including the one that embeds client/public,
 // which holds views.wasm, which that same save just rewrote. Measured on
-// examples/toy_app: 7.7 MB per saved page, 6.7 MB of it that one archive. An
+// examples/toy_app: 7.7 MB per saved page, 6.7 MB of it that one archive (the
+// embed has since left the dev build — see devTag — and it is 1.25 MB). An
 // app embedding 15 MB of assets from package main leaves more than twice that,
 // on every save of anything. Nothing reads any of it again, and Go holds it for
 // five days: a few hundred saves a day is tens of gigabytes, on a disk that
@@ -399,7 +400,10 @@ func (c *buildCache) sweep(marked time.Time) {
 // other's would not be proven here; it would recompile them once, and be right.
 func (c *buildCache) goList(s devSession) ([]string, error) {
 	list := func(pkg string, env ...string) ([]string, error) {
-		cmd := exec.Command("go", "list", "-e", "-export", "-deps", "-f", "{{.Export}}", pkg)
+		// The same tags as the build, or this proves the archives of a build
+		// nobody runs: a package with a howldev twin compiles to a different
+		// file, and the one in use would be swept.
+		cmd := exec.Command("go", "list", "-e", "-export", "-deps", "-tags", devTags(), "-f", "{{.Export}}", pkg)
 		cmd.Dir = s.Root
 		cmd.Env = append(append(os.Environ(), c.env()...), env...)
 		out, err := cmd.Output()
