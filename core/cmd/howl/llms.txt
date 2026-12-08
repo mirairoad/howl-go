@@ -84,6 +84,43 @@ myapp/
 
 `client/pages/` is the only special directory. Everything else is ordinary Go packages.
 
+### Static files: `client/assets.go` and its dev twin
+
+`client/public` is embedded by exactly one file, and that file comes as a pair. **Do not
+write `//go:embed client/public` in `main.go`** — `howl check` reports it as `embed-in-dev`.
+`howl_scaffold kind="assets"` writes both:
+
+```go
+// client/assets.go
+//go:build !howldev
+
+package client
+
+//go:embed public
+var publicFS embed.FS
+
+func Public() fs.FS { sub, _ := fs.Sub(publicFS, "public"); return sub }
+```
+
+```go
+// client/assets_dev.go
+//go:build howldev
+
+package client
+
+func Public() fs.FS { return os.DirFS(os.Getenv("HOWL_PUBLIC_DIR")) }
+```
+
+`howl dev` builds with `-tags howldev`; nothing else sets that tag, and `go build` embeds
+as it always did. The dev server serves `/static/` from disk, so the embedded copy was
+compiled into a binary that never opened it — and `client/public` holds `views.wasm`,
+which every page save rewrites, so every save archived and linked the whole directory
+again. Pass `client.Public()` to `app.Config.Public`, and read static files through it
+anywhere else you need one: it is the embedded copy in a release build and the live
+directory under `howl dev`, so the same line works in both.
+
+Do not put anything else behind `howldev`. It exists for this one file.
+
 ---
 
 ## Bootstrap a new app
@@ -120,6 +157,14 @@ good binary serving when a build fails, and shows the compiler error as an
 overlay in the page. CSS edits skip the rebuild and swap the stylesheet in place.
 
 There is **no HMR** — Go cannot hot-swap a linked binary. Do not claim otherwise.
+
+`howl dev` builds in **its own Go build cache** (`howl-go/build` in the user cache
+directory, shared by every project), not Go's, and collects it back under `-cache-max`
+(2 GB) by deleting whatever no running dev server's build uses. Go's own cache keeps each
+save's archives for five days — 7.7 MB per save on the example app with its static files
+embedded, 1.25 MB without — which fills disks.
+Do not set `GOCACHE` for it, do not add a `go clean -cache` step to a Makefile to
+compensate, and do not suggest `-cache off` unless asked: that is the old behaviour.
 
 The app needs no dev-mode code: `app.New` reads `HOWL_ADDR`, `HOWL_PUBLIC_DIR`
 (serve /static/ from disk) and `HOWL_DEV` (publish the live endpoint), all set by
@@ -350,7 +395,7 @@ a := app.New(app.Config{
 	Routes:   pages.FsClientRoutes(),   // generated
 	Shell:    pages.App,                // func(title, head string) templ.Component
 	NotFound: pages.NotFound,           // func(path string) templ.Component
-	Public:   public,                   // fs.FS — the app's own /static/ files
+	Public:   client.Public(),          // fs.FS — the app's own /static/ files, from client/assets.go
 	Data:     data,                     // func(ctx, path) ctx — context for every render
 	Addr:     ":9000",
 
@@ -1464,17 +1509,10 @@ a.Serve(ln, mux)                       // Listen, minus opening the socket and m
 
 ### `go:embed` cannot reach `..`
 
-Two binaries now need `client/public`, and the embed cannot live in either main. Put it one
-directory above the files, in `client/assets.go`:
-
-```go
-package client
-
-//go:embed public
-var publicFS embed.FS
-
-func Public() fs.FS { sub, _ := fs.Sub(publicFS, "public"); return sub }
-```
+Two binaries now need `client/public`, and the embed cannot live in either main. That is
+one reason it lives one directory above the files, in `client/assets.go` (see *Static
+files* above) — both mains call `client.Public()`. The desktop binary is not built by
+`howl dev`, so it always has the embedded copy.
 
 For the same reason, the `app.Config` itself moves out of `main.go` into a `boot` package
 both mains import. The server main keeps only flags and `a.Listen`.

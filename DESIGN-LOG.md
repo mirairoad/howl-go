@@ -1883,7 +1883,169 @@ render of one paragraph, 1% of `BenchmarkPageComplex` (22.0 → 22.3 µs) and
 under 1% of the 90 µs loopback request. Worth knowing where it is; not worth
 an `Enabled()` branch in every call site yet.
 
+## The dev server that filled a disk
+
+A machine stopped working because its disk was full, and the space was in Go's
+build cache. Nothing in howl-go writes there. `howl dev` just runs `go build`,
+twice, on every save.
+
+Go's cache keeps every archive it has produced and trims one only after five
+days unused. Measured on `examples/toy_app` with a cache of its own: 282 MB
+after the first build, then **+7.7 MB for every saved page**, exactly, six saves
+running. 6.7 MB of each was one file — the archive of the package that
+`//go:embed`s `client/public`. That directory holds `views.wasm`; the save
+rebuilt `views.wasm`; so the package's inputs changed and Go archived all of
+`client/public` again, every time, to serve from a binary that in dev reads
+static files off the disk and never opens the embedded copy. The other megabyte
+is the page, the route table and `main`, twice over for two architectures.
+
+An application that embeds `client/public` from `package main` has it worse,
+because `main` is downstream of everything: there it is every save of any file,
+not only the ones that reach the browser, and one such app here carries 15 MB
+of assets. A few hundred saves a day, five days of them retained, on however
+many projects — the arithmetic reaches a laptop's free space without help.
+
+### What was not done
+
+**`go clean -cache` on a timer, or on exit.** It is the user's cache, with every
+other Go project on the machine in it, and the next build of each would start
+from nothing.
+
+**Trimming Go's cache harder than Go does.** Same objection, slower.
+
+**A cache in each project's `.howl/`.** Honest and easy to delete, but the
+standard library compiled for the host and for wasm is 280 MB of it, and a
+checkout per branch is an ordinary way to work. Ten worktrees would be 2.8 GB
+of the same archives, and ten ten-second first builds.
+
+**Only dropping the embed from the dev build.** It removes most of the growth
+and none of the mechanism: the page's own archives still accumulate for five
+days, and it only works in applications that adopt it. It was done as well —
+below — but it could not be the fix.
+
+### One cache, owned, with a ceiling
+
+`howl dev` now sets `GOCACHE` for every command it runs to a cache of its own,
+one per machine, and collects it when it passes `-cache-max` (2 GB).
+
+Collecting means knowing what is live, and Go's cache has no index to ask. It
+has something better. Go refreshes an entry's mtime whenever a build uses it,
+unless the mtime is already under an hour old — that is how its own trim knows
+what five days unused means. So the collector ages every entry by two hours,
+lets the next rebuild run, and deletes whatever is still old afterwards. A mark
+and sweep where the mark is Go's. The collector never reads an entry and knows
+nothing about the format except the `-a` and `-d` suffixes Go's trim goes by.
+
+The rebuild alone is not proof enough. Go skips a target that is already up to
+date without consulting its dependencies, so a server-only edit leaves
+`views.wasm` alone and the entire wasm standard library unproven. The sweep
+therefore asks outright — `go list -export -deps`, for the host and for wasm —
+which must look up every archive to report where it is. 0.4 s, after the
+browser has already reloaded.
+
+Measured, real dev server, limit set to 300 MB to make it happen: the cache
+climbed 289 → 328 MB over six saves, the seventh collected it to 278, and the
+rebuilds either side took 1075 ms and 976 ms against a usual 980. A rebuild of
+the unchanged tree straight after a sweep added zero bytes.
+
+### Three things the first version got wrong
+
+**Two dev servers deleted each other's packages.** From one server's side the
+other's archives are garbage. Each now writes a heartbeat file beside the cache
+and the collector runs `go list` in every live session's root, not only its
+own. A heartbeat rather than a pid: a pid cannot be checked portably, and a file
+left by a crash has to stop counting by itself.
+
+**Then two collected at once.** With both over the limit, the second server's
+mark landed between the first one's proof and its sweep, re-aged what had just
+been proven, and the first was about to delete everything live. It did not,
+because of the check below, but it stood down for good — a false alarm. A
+collection is now one build long and behind a lock file; a failed build abandons
+its collection rather than hold that lock until someone fixes a syntax error.
+
+**The assumption is Go's, not ours.** If a release stops refreshing mtimes,
+every entry looks unused and each sweep empties the cache. So before deleting
+anything the sweep checks the files `go list` just named: if one still carries
+the aged time, the mtimes mean nothing and nothing is deleted. Three of those in
+a row and the collector stops, leaving the cache to Go's five-day trim — which
+is where things stood before, and no worse. `TestCollectAgainstTheRealToolchain`
+builds a real module to catch the same thing in CI rather than on a laptop.
+
+### The loop that was found on the way
+
+Testing two servers meant running the docs site beside the example, and the
+docs site rebuilt 55 times in 45 seconds from one edit and did not stop. Its
+`-pre` step writes thirteen `.templ` files; the watcher saw thirteen changes;
+the rebuild ran the step. Every generated file the watcher ignores is ignored
+by name, and a `-pre` step can write any name it likes.
+
+The tree is now scanned again when `-pre` returns and the watcher resumes from
+that scan. Anything the step wrote is input to the build that ran it. So is a
+save that lands while it runs, because every later step reads the tree after
+the scan — and a save after that is still a change, which a blanket "ignore
+whatever moved during the build" would have swallowed.
+
+### The embed leaves the dev build
+
+The ceiling bounds the damage; it does not explain why a one-line edit to a page
+wrote 6.7 MB. The dev server serves `/static/` from `HOWL_PUBLIC_DIR`. The copy
+of `client/public` that `//go:embed` compiles into the binary is never opened
+there, and it was the most expensive thing in the build.
+
+It is gone from the dev build, by the only means Go has for leaving a file out:
+a build tag. `howl dev` builds with `-tags howldev`. The embed lives in
+`client/assets.go` behind `//go:build !howldev`, and `client/assets_dev.go` is
+its twin:
+
+```go
+func Public() fs.FS { return os.DirFS(os.Getenv("HOWL_PUBLIC_DIR")) }
+```
+
+Same dev server, same app, eight page saves each way:
+
+| | embedded | the pair |
+|---|---|---|
+| build cache per save | 7.68 MB | 1.25 MB |
+| the dev binary | 17.4 MB | 10.7 MB |
+| rebuild, median | 1037 ms | 1018 ms |
+
+A sixth of the disk. The link was expected to get faster and did not, not
+measurably: copying 6.7 MB into a binary is not what a rebuild spends its
+second on.
+
+**A convention, not a trick.** `go build -overlay` could have stripped the
+directive from whatever file an application happened to put it in, with nobody
+adopting anything. It would also have left the variable an empty `embed.FS` in
+dev and nowhere else, which is the kind of difference this framework exists to
+not have: converting the docs site turned one up immediately, a handler serving
+`/llms.txt` straight out of the embedded FS, which under an overlay would have
+been a 404 in development only. With the twin, `client.Public()` is the
+embedded copy in a release and the live directory under the dev server, and
+that handler did not need to know. So the framework says where the embed goes —
+it already did, for the desktop shell, which is why the file is called
+`client/assets.go` — and the scaffold writes both halves, because the half
+nobody would write unprompted is a second file behind a tag only one command
+sets.
+
+**`howl check` reports the ones that have not moved.** `embed-in-dev`, a
+warning on the directive's own line: an application is correct either way, and
+only its disk pays. The three in this repository moved; two of them embedded
+from `main.go`.
+
+**The tag has to be everywhere the dev build is.** Three places, and each was a
+bug first or would have been:
+
+- `-tags` on the command line replaces the one in `GOFLAGS`; it does not add to
+  it. An application built with a tag of its own would have lost it under the
+  dev server only. `devTags` merges them, and its test caught the first
+  version dropping the single-dash spelling.
+- The cache collector proves what is live with `go list`. Without the tag it
+  proves the archives of a build nobody runs, and sweeps the ones in use.
+- The twin is in no other build, so nothing notices when it stops compiling.
+  `howl check` now builds the tree a second time with the tag.
+
 ## 17. Open questions
+
 
 - **TinyGo** — would it bring 1.71 MB gzipped down to the 200–800 KB range, and
   does templ's generated code survive its reflection limits?

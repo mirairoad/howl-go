@@ -1,23 +1,19 @@
 package main
 
 import (
-	"embed"
 	"flag"
-	"io/fs"
 	"log"
 	"net/http"
 
 	"github.com/mirairoad/howl-go/core/app"
 	"github.com/mirairoad/howl-go/core/console"
 	"github.com/mirairoad/howl-go/core/mw"
+	"github.com/mirairoad/howl-go/www/client"
 	"github.com/mirairoad/howl-go/www/client/pages"
 )
 
 //go:generate go run github.com/mirairoad/howl-go/core/cmd/mddocs
 //go:generate go run github.com/mirairoad/howl-go/core/cmd/fsroutes -module github.com/mirairoad/howl-go/www/client/pages
-
-//go:embed client/public
-var publicFS embed.FS
 
 func main() {
 	static := flag.String("static", "", "render routes to this directory and exit")
@@ -26,16 +22,11 @@ func main() {
 
 	console.Setup(console.Options{})
 
-	public, err := fs.Sub(publicFS, "client/public")
-	if err != nil {
-		log.Fatal(err)
-	}
-
 	a := app.New(app.Config{
 		Routes:   pages.FsClientRoutes(),
 		Shell:    pages.App,
 		NotFound: pages.NotFound,
-		Public:   public,
+		Public:   client.Public(),
 		Addr:     *addr,
 		// A documentation site: every page is public, identical for everyone,
 		// and the same few URLs get hammered — exactly what Coalesce is for.
@@ -62,7 +53,7 @@ func main() {
 	// Go toolchain made unguessable.
 	mux.HandleFunc("GET /llms.txt", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		http.ServeFileFS(w, r, public, "llms.txt")
+		http.ServeFileFS(w, r, client.Public(), "llms.txt")
 	})
 
 	log.Fatal(a.Listen(mux))
