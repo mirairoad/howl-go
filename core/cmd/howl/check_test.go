@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -260,6 +261,38 @@ var Two = api.Define(api.Spec[api.None, api.None, api.None]{Name: "Two"})
 	})
 	if _, ok := rules(runCheck(root, false))["one-endpoint-per-file"]; !ok {
 		t.Fatal("two endpoints in one file were accepted; the file name can only describe one URL")
+	}
+}
+
+func TestJobFiles(t *testing.T) {
+	const job = `package tasks
+
+// var Old = jobs.Define(jobs.Spec[jobs.None]{Name: "a.b"}) — an example in a comment is not a job.
+var %s = jobs.Define(jobs.Spec[jobs.None]{
+	Name: "%s",
+})
+`
+	clean := project(t, map[string]string{
+		"server/jobs/tasks/one.job.go": fmt.Sprintf(job, "One", "one"),
+		"server/jobs/tasks/two.job.go": fmt.Sprintf(job, "Two", "two"),
+	})
+	for _, d := range runCheck(clean, false).Diagnostics {
+		if strings.Contains(d.Rule, "job") {
+			t.Fatalf("a well-formed job tree was reported: %+v", d)
+		}
+	}
+
+	bad := project(t, map[string]string{
+		"server/jobs/tasks/pair.job.go":        fmt.Sprintf(job, "One", "one") + "\nvar Two = jobs.Define(jobs.Spec[jobs.None]{})\n",
+		"server/jobs/tasks/digest.cron.job.go": fmt.Sprintf(job, "Digest", "digest"),
+		"server/jobs/a/first.job.go":           fmt.Sprintf(job, "First", "same.event"),
+		"server/jobs/b/second.job.go":          fmt.Sprintf(job, "Second", "same.event"),
+	})
+	got := rules(runCheck(bad, false))
+	for _, rule := range []string{"one-job-per-file", "job-file-modifier", "duplicate-job-event"} {
+		if _, ok := got[rule]; !ok {
+			t.Errorf("%s went unreported", rule)
+		}
 	}
 }
 

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<meta name="robots" content="noindex">
+<title>Jobs</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="dashboard.css">
+<script src="dashboard.js" defer></script>
+</head>
+<body>
+<nav class="rail" aria-label="Jobs">
+  <a class="mark" href="#/" aria-label="hound, the job queue">
+    <svg viewBox="0 0 20 20" width="22" height="22" aria-hidden="true"><path d="M13.6 2.4a7.8 7.8 0 1 0 3.9 11.9A6.4 6.4 0 0 1 13.6 2.4z"/></svg>
+  </a>
+  <a href="#/" data-nav="overview" title="Overview">
+    <svg viewBox="0 0 16 16" width="17" height="17" aria-hidden="true"><path d="M1.5 9h3l2-5.5 3 9.5 2-4h3"/></svg>
+    <span>Overview</span>
+  </a>
+  <a href="#/jobs/~all/all" data-nav="jobs" title="Jobs">
+    <svg viewBox="0 0 16 16" width="17" height="17" aria-hidden="true"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"/></svg>
+    <span>Jobs</span>
+  </a>
+  <a href="#/jobs/~all/failed" data-nav="failed" title="Failed jobs">
+    <svg viewBox="0 0 16 16" width="17" height="17" aria-hidden="true"><path d="M8 2.5 14.2 13H1.8L8 2.5zM8 6.6v3.2M8 11.4v.2"/></svg>
+    <span>Failed</span>
+    <b id="failed-count" class="count" hidden></b>
+  </a>
+  <a href="#/run" data-nav="run" title="Run a job">
+    <svg viewBox="0 0 16 16" width="17" height="17" aria-hidden="true"><path d="M5 3.2v9.6l7.5-4.8L5 3.2z"/></svg>
+    <span>Run</span>
+  </a>
+  <button type="button" id="theme" class="rail-end" title="Switch between light and dark">
+    <svg viewBox="0 0 16 16" width="17" height="17" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path class="fill" d="M8 2.5v11a5.5 5.5 0 0 0 0-11z"/></svg>
+    <span>Theme</span>
+  </button>
+</nav>
+<main id="view" tabindex="-1">
+  <noscript><p class="empty">The jobs dashboard needs JavaScript.</p></noscript>
+</main>
+</body>
+</html>

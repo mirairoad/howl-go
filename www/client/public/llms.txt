@@ -46,8 +46,10 @@ Components never branch on which one is happening. One switch in `core/app` does
 | `core/runtime` | embeds `app.js` + `transitions.css`, served from `/static/` |
 | `core/api` | the typed endpoint layer: `api.Define(api.Spec[Q, B, R]{…})`, plus the generated client's transport |
 | `core/sse` | the Server-Sent Events wire format, shared by `app.SSE` (a plain handler) and `api.SSE` (an endpoint) |
+| `core/jobs` | the job queue: `jobs.Define(jobs.Spec[D]{…})`, delays, retries, cron, crash recovery, on Redis. A port of hound |
 | `core/cmd/howl` | `howl dev` (watch/rebuild/reload), `howl check` (conventions, enforced), `howl mcp` (the same as MCP tools) |
 | `core/cmd/fsapis` | endpoint tree → route table + typed client (build time) |
+| `core/cmd/fsjobs` | job tree → `FsJobs()` table (build time) |
 | `core/cmd/fsroutes` | directory tree → generated route table (build time) |
 | `core/cmd/mddocs` | Markdown → templ pages (build time) |
 | `db` | optional document store: `db.Doc` envelope, filter grammar, `db.Service[T]`. **Not part of `core/`** — nothing in the framework imports it |
@@ -78,6 +80,9 @@ myapp/
     public/                     app's own static files, served at /static/
     ui/                         shared components (leaf package)
     store/                      domain types + state (leaf, compiles for wasm)
+  server/
+    apis/                       one *.api.go per endpoint -> apis_gen.go (fsapis)
+    jobs/                       one *.job.go per job      -> jobs_gen.go (fsjobs)
   wasm/main.go                  optional: the browser renderer (GOOS=js)
   desktop/main.go               optional: native window — nested module, see below
 ```
@@ -1131,6 +1136,122 @@ handler does not enforce would be worse than silence.
 events, err := api.New("").Events(ctx, telemetry.Filter{Signal: "logs", Limit: 50})
 ```
 
+## Background jobs (`core/jobs`)
+
+Durable background work — delays, retries, cron, crash recovery — on Redis. A port of
+hound (github.com/hushkey-app/hound): the key layout and every command sequence are
+hound's, unchanged, so a Go worker and a Deno worker can share one Redis.
+
+One file per job under `server/jobs/`, each a `Spec`:
+
+```go
+// server/jobs/tasks/welcome.job.go
+package tasks
+
+type WelcomeData struct {
+	Email string `json:"email"`
+}
+
+var Welcome = jobs.Define(jobs.Spec[WelcomeData]{
+	Name:     "user.welcome",        // the event. Required, unique across queues
+	Queue:    "tasks",               // default "default"
+	Attempts: 3,                     // retries after a failure
+	// Repeat:   jobs.Cron("0 9 * * *"),   // makes it a cron; payload type jobs.None
+	// Timeout, Concurrency, Debounce
+	Handler: func(c *jobs.Context[WelcomeData]) error {
+		c.Log("mailing " + c.Data.Email)                 // kept on the job's record
+		return mailer.Send(c.Context(), c.Data.Email)    // an error fails the job
+	},
+})
+```
+
+```bash
+go run github.com/mirairoad/howl-go/core/cmd/fsjobs -dir server/jobs -module example.com/myapp/server/jobs
+```
+
+writes `server/jobs/jobs_gen.go` with `FsJobs() []jobs.Definition`. Run it from the
+Makefile or a `//go:generate` line, beside `fsapis`; `howl dev` runs neither.
+
+```go
+db, err := jobs.NewRedis(os.Getenv("REDIS_URL"))     // or jobs.NewMemory()
+h := jobs.New(jobs.Options{
+	DB:          db,
+	Context:     state.With(ctx, deps),   // handlers: state.Get[Deps](c.Context())
+	Concurrency: 10,
+	JobStateTTL: 24 * time.Hour,          // set it: without one, finished jobs are kept forever
+})
+h.Register(jobsdir.FsJobs()...)
+if err := h.Start(ctx); err != nil { … }  // before a.Listen; an emit-only process never calls it
+```
+
+| emit | |
+|---|---|
+| `tasks.Welcome.Emit(h, data)` | returns the id at once; typed — the wrong payload does not compile |
+| `tasks.Welcome.EmitAsync(ctx, h, data)` | returns once written |
+| `tasks.Welcome.EmitAndWait(ctx, h, data)` | blocks until it finishes; `*jobs.TimeoutError` when the wait runs out |
+| `h.EmitBatch(ctx, []jobs.BatchEntry{tasks.Welcome.Entry(a), …})` | one transaction per 200 jobs |
+| inside a handler | `tasks.Welcome.Emit(c, data)` — the handler's context is the emitter |
+| options | `jobs.EmitOptions{Delay, Attempts, RetryDelay, RetryBackoff, Priority, ID, Queue}` |
+
+Rules that are not guessable:
+
+- **The job's name is `Spec.Name`, not its path.** The tree is organisation only, there are
+  no file-name modifiers (`x.cron.job.go` is an error), one `jobs.Define` per file, and
+  `fsjobs` refuses two files defining the same event.
+- **The id is a hash of event + payload**, so emitting the same thing twice is one job.
+  That is the dedup; pass `EmitOptions.ID` to opt out.
+- **Delivery is at least once.** A worker that dies mid-job has it returned to the queue
+  after `Options.VisibilityTimeout` (30s). Handlers must tolerate running twice, and the
+  timeout must sit above the slowest handler.
+- **Nothing emits a cron.** `Start` writes the first tick, each run writes the next, and
+  every replica registering it addresses the same job. A missed tick is skipped unless
+  `jobs.Cron("…").WithCatchUp(true)`.
+- **`h.Emit("user.welcome", data)` by name** works and is untyped; it does not consult the
+  Spec's `Attempts`. Prefer the typed form.
+- **Retries are the emit's:** `Attempts: 3` (one second apart unless `RetryDelay`),
+  `RetryBackoff: jobs.Exponential` (doubles, capped at an hour), and a handler returns
+  `&jobs.ConfigError{…}` for a failure that must not be retried. A Spec's `Attempts` is
+  the default for its typed emit.
+- **Every running job is a goroutine**, `Options.Concurrency` of them, across all cores
+  (16 CPU-bound jobs: 3,112 ms at 1, 286 ms at 16). Handlers run at the same time — guard
+  anything they share. There are no worker threads to configure; more processes on the
+  same Redis are more workers.
+- **A cron that has many things to do emits a job per thing** — a loop of
+  `tasks.Step.Emit(c, data)` in the handler, or one `c.EmitBatch`. Put the tick's time in
+  the payload so a tick that runs twice emits the same jobs. Example:
+  `examples/toy_app/server/jobs/scheduled/fan_out.job.go`.
+- **`Spec.Concurrency` is not a rate limit.** While it is full, the jobs behind it are
+  claimed and put back continuously: ten 200 ms jobs behind a limit of 2 cost 35,842 Redis
+  commands, and 178 on a Hound of their own with `Options.Concurrency: 2`. Use it for the
+  job that must not take every worker; pace a queue with its own Hound.
+- **`Start` takes SIGINT/SIGTERM** (stop, let handlers finish, exit). Set
+  `Options.NoShutdownHook` and call `h.Stop()` when the application has its own sequence.
+- **Do not open a span in a handler** — each runs in a `job {name}` span already, inside the
+  trace that emitted it: `EmitAsync(r.Context(), …)`, `EmitAndWait`, `EmitBatch` and anything
+  emitted from a handler's `c` carry the `traceparent` on the job record. `Emit` outside a
+  handler takes no context and starts a new trace, as does every cron tick; a retry is a
+  child of the attempt before it. Attributes `howl.job`, `howl.job.id`, `howl.job.queue`,
+  `howl.job.attempt`, `howl.job.wait`, `howl.job.outcome` (`completed`|`retry`|`failed`) and
+  `howl.job.data` — the payload, redacted under `jobs.Options.Trace` like a db filter. Do
+  not add a span attribute holding the payload yourself.
+- **The dashboard is `jobs.Dashboard`**, an `http.Handler` with its page embedded (65 kB, no
+  build step): `mux.Handle("/admin/jobs/", http.StripPrefix("/admin/jobs",
+  jobs.Dashboard(jobs.DashboardOptions{Hound: h, Guard: adminOnly})))` — keep the trailing
+  slash. `Guard` is required and is ordinary middleware; `jobs.Open` lets everyone in and is
+  for development only. `ReadOnly` hides the actions, `TraceURL` (`…/{traceId}`) links a job
+  to its trace. Do not write an admin page over `jobs.Gateway` to list or retry jobs.
+- **Do not change a command sequence.** `core/jobs/redis_test.go` asserts each round trip
+  command for command (emit: 2; batch: 1 per 200; empty poll: 1; claim→run→complete: 6).
+
+Also there: `h.Use(middleware)`, `jobs.NewManagement(db, h)` (`m.Jobs.Find/Get/Retry/Pause/
+Resume/Promote/Delete`, `m.Queues.Pause/Resume/Reset/Stats`), `jobs.Gateway(…)` — an
+`http.Handler` with hound's REST routes, mount it behind `Auth` — `jobs.NewClient(url,
+token)` for a process without Redis (`tasks.Welcome.EmitAsync(ctx, client, data)`), and
+`jobs.NewBroker(db)` for job-finished events across processes, `h.Registered()` for the
+handler table. `jobs.NewRedis` is a
+zero-dependency client (one connection, RESP2, no cluster); anything else implements
+`jobs.Storage`. Reference: `www/docs/13-jobs.md`.
+
 ## The document store (`db`)
 
 Optional, separate from the framework, and imported by nothing in `core/`. A collection is
@@ -1341,12 +1462,16 @@ traced response. A `//howl:cache` hit has **no** render span — the absence is 
 | `db.client.operation.duration` | `db.system.name`, `db.collection.name`, `db.operation.name` |
 | `howl.db.storage.duration` | the same three — the backend's share of the above |
 | `howl.cache` | `howl.kind` (`http`\|`db`), `result` (`hit`\|`miss`), `db.collection.name` |
+| `howl.job.duration`, `howl.job.errors` | `howl.job`, `howl.job.queue`, `howl.job.outcome` |
+| `howl.job.wait` | `howl.job.queue` — seconds past due before a worker started it |
 | `howl.ratelimit.refused` | — |
 
 `otel.WatchCache(users, orders)` adds the two cache outcomes no span can show, read from each
 service's own counters at collection time: `howl.db.cache.bypassed` (the shared version was
 unreadable — a broken `Versioner`, which otherwise looks exactly like a cold cache) and
 `howl.db.cache.too_large` (results returned but never stored, over `Cache.MaxEntryBytes`).
+`otel.WatchJobs(h)` does the same for a queue's depth, which no span can show either:
+`howl.job.queue.length` and `howl.job.queue.processing`, two commands per queue per collection.
 
 Durations are seconds. The metrics are derived **from the spans** at `End` — one set of
 hooks, and a trace and a metric cannot disagree about what happened.
@@ -1610,7 +1735,8 @@ blanked and the Go around them is parsed at its original lines, which is where
 `Mount` and `repaint` live,
 `templ Mount()`, a shell missing `#outlet` / `data-route` / the page-head markers / the
 client config, an endpoint reading the raw query instead of its declared one, two
-endpoints in one file, roles with no Authorize, a collection whose `Defaults` is on a
+endpoints in one file, roles with no Authorize, two jobs in one file, a modifier on a job
+file, one event defined by two job files, a collection whose `Defaults` is on a
 value receiver (it satisfies the interface, mutates a copy, and loses every default),
 hand-edited generated files. With `-build` it also runs `go generate`, `go build` and
 `go vet`.
@@ -1635,6 +1761,8 @@ actually serves.
 | add a parameter | `client/pages/blog/article_id.dyn.templ`, read `router.Param(ctx, "article_id")` |
 | 404 from a page | `{{ router.NotFound(ctx) }}` inside the branch that has nothing to show |
 | add an API endpoint | a `*.api.go` file under `server/apis/`; run `fsapis`; register the generated table |
+| run work in the background | a `*.job.go` file under `server/jobs/`; run `fsjobs`; `tasks.Welcome.Emit(h, data)` |
+| run work on a schedule | the same file with `Repeat: jobs.Cron("0 9 * * *")` and payload `jobs.None` |
 | set a cookie from an endpoint | `r.SetCookie(&http.Cookie{…})` in the handler |
 | cache an endpoint | `Cache: api.Cache{TTL: 5 * time.Second}` on the Spec (GET only) |
 | rate limit an endpoint | `Limit: api.Limit{Requests: 5, Window: time.Minute}` on the Spec |
@@ -1741,8 +1869,9 @@ one query per cold key rather than one per caller), `api.Request.Header`/`SetCoo
 `api.Config.Cache`/`Identity`/`Limiter`/`TrustProxy`, `api.TooManyRequests`/`Throttled`,
 `mw.RateLimit`/`Limiter`/`NewLimiter`, `path:"…"` query fields, `app.Redirect`/`IsPartial`/
 `StaticFiles`/`HeaderLocation`, `app.Config.Logger`/`Cache`/`RedirectTrailingSlash`, `//howl:cache` + `Route.Cache`,
-`mw.Cache`/`SecureHeaders`/`Proxy`/`Only`/`Except`/`Under`/`ClientIP`, and
-`app.js` following redirected fragment requests.
+`mw.Cache`/`SecureHeaders`/`Proxy`/`Only`/`Except`/`Under`/`ClientIP`,
+`app.js` following redirected fragment requests, and `core/jobs` + `core/cmd/fsjobs`
+(the job queue, a port of hound, and its generated table).
 
 Removed: `signal.WatchAny` and `signal.WatchImmediate` (one `Effect` reading several
 signals is the idiomatic form), and `dom.On`'s handler is now `func(dom.Event)`.
@@ -1756,7 +1885,7 @@ but is superseded by `howl-client`.
 ## Reference
 
 - `README.md` — overview, measurements, the client runtime
-- `www/docs/*.md` — routing, rendering, lifecycle, reactivity, navigation, constraints, HTTP, dev server
+- `www/docs/*.md` — routing, rendering, lifecycle, reactivity, navigation, constraints, HTTP, dev server, jobs
 - `DESIGN-LOG.md` — why every convention is what it is, and the bugs worth remembering
 - `examples/hello` — smallest standalone module importing the tagged release
 - `examples/toy_app` — dashboard, blog, local-first todos, wasm, islands; `/lab` exercises every browser primitive on one screen

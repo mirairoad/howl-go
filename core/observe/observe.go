@@ -78,6 +78,40 @@ func Current(ctx context.Context) Span {
 	return tracer(ctx).Current(ctx)
 }
 
+// Carrier is the optional second half of a Tracer: a trace that leaves the
+// process and is picked up somewhere else, later. A request emits a job, the
+// job runs in another process in ten minutes, and the two are one trace only
+// if something carried it across.
+//
+// Inject returns what to carry for the span on ctx — a W3C traceparent, from
+// the otel module — or "" when there is none. Extract returns ctx continuing
+// the trace that string names, so the next Start nests under it. A Tracer
+// that does not implement it loses nothing but the link.
+type Carrier interface {
+	Inject(ctx context.Context) string
+	Extract(ctx context.Context, carried string) context.Context
+}
+
+// Inject is what to store beside work that will be done elsewhere, or "".
+func Inject(ctx context.Context) string {
+	if c, ok := tracer(ctx).(Carrier); ok {
+		return c.Inject(ctx)
+	}
+	return ""
+}
+
+// Extract continues the trace Inject described. It returns ctx unchanged
+// when there is nothing carried, or no tracer that could use it.
+func Extract(ctx context.Context, carried string) context.Context {
+	if carried == "" {
+		return ctx
+	}
+	if c, ok := tracer(ctx).(Carrier); ok {
+		return c.Extract(ctx, carried)
+	}
+	return ctx
+}
+
 // Noop is the tracer nobody installed.
 type Noop struct{}
 

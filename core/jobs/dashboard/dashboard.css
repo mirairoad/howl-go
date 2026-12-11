@@ -1,0 +1,293 @@
+/* The jobs dashboard. One file, no build step, no font and nothing fetched
+   from another origin: it is embedded in the application's binary.
+
+   The look has one rule. Every selection — the rail, a tab — is the same 1px
+   accent line on the nearest edge, and colour otherwise belongs to failures.
+   Figures and ids are monospace so that digits stack down a column. */
+
+:root {
+  --ground: #171719; --surface: #131217; --raised: #212023;
+  --border: #222224; --rule: #1b1a1f; --control: #3a3a3e;
+  --text: #ffffff; --muted: #a2a4aa; --faint: #8a8c92;
+  --accent: #7dd3fc;
+  --negative: #e5566f; --bar: #f2f2f3; --grid: #2b2b2e;
+  --pill-bg: #212023; --pill-ink: #bdbdc0;
+  --pill-negative-bg: #2c1a20; --pill-negative-ink: #f0778c;
+  --pill-warning-bg: #2a2416; --pill-warning-ink: #d9a441;
+  --primary: #ffffff; --primary-ink: #131217;
+  --shadow: 0 12px 28px rgba(0, 0, 0, .2);
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --ground: #f4f4f5; --surface: #ffffff; --raised: #f4f4f5;
+    --border: #e6e6e8; --rule: #f0f0f1; --control: #cfd1d6;
+    --text: #111113; --muted: #55585f; --faint: #6a6d74;
+    --accent: #0b6fa8;
+    --negative: #c4242a; --bar: #1d1f22; --grid: #e6e6e8;
+    --pill-bg: #f0f0f1; --pill-ink: #3d4046;
+    --pill-negative-bg: #ffedea; --pill-negative-ink: #831c1e;
+    --pill-warning-bg: #fff6d9; --pill-warning-ink: #7a4a05;
+    --primary: #1d1f22; --primary-ink: #ffffff;
+    --shadow: none;
+    color-scheme: light;
+  }
+}
+:root[data-theme="light"] {
+  --ground: #f4f4f5; --surface: #ffffff; --raised: #f4f4f5;
+  --border: #e6e6e8; --rule: #f0f0f1; --control: #cfd1d6;
+  --text: #111113; --muted: #55585f; --faint: #6a6d74;
+  --accent: #0b6fa8;
+  --negative: #c4242a; --bar: #1d1f22; --grid: #e6e6e8;
+  --pill-bg: #f0f0f1; --pill-ink: #3d4046;
+  --pill-negative-bg: #ffedea; --pill-negative-ink: #831c1e;
+  --pill-warning-bg: #fff6d9; --pill-warning-ink: #7a4a05;
+  --primary: #1d1f22; --primary-ink: #ffffff;
+  --shadow: none;
+  color-scheme: light;
+}
+
+:root {
+  --rail: 56px; --gap: 24px; --pad: 32px; --card-pad: 20px;
+  --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, "Liberation Mono", monospace;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { background: var(--ground); }
+body { margin: 0; color: var(--text); background: var(--ground);
+  font: 14px/20px var(--sans); -webkit-font-smoothing: antialiased; }
+h1, h2, h3, p, dl, dd, ul, ol { margin: 0; padding: 0; }
+ul, ol { list-style: none; }
+a { color: inherit; text-decoration: none; }
+button, input, select, textarea { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+[hidden] { display: none !important; }
+.num, .id, time, pre, code, textarea.code { font-family: var(--mono); font-size: 13px; font-variant-numeric: tabular-nums; }
+.muted { color: var(--muted); }
+.neg { color: var(--negative); }
+
+/* ── Shell: an icon rail on the page ground ─────────────────────────────── */
+
+.rail { position: fixed; inset: 0 auto 0 0; width: var(--rail); display: flex; flex-direction: column;
+  align-items: stretch; padding: 14px 0 12px; border-right: 1px solid var(--border); background: var(--ground); z-index: 5; }
+.rail a, .rail button { position: relative; display: grid; place-items: center; height: 44px;
+  color: var(--faint); background: none; border: 0; cursor: pointer; }
+.rail a:hover, .rail button:hover { color: var(--text); }
+.rail svg { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.rail svg .fill { fill: currentColor; stroke: none; }
+.rail .mark { height: 40px; margin-bottom: 14px; color: var(--accent); }
+.rail .mark svg { fill: currentColor; stroke: none; }
+.rail span { display: none; }
+.rail [aria-current="page"] { color: var(--text); }
+/* The selection mark: a 1px accent line on the rail's own border. */
+.rail [aria-current="page"]::after { content: ""; position: absolute; right: -1px; top: 12px; bottom: 12px;
+  width: 1px; background: var(--accent); }
+.rail .rail-end { margin-top: auto; }
+.rail .count { position: absolute; top: 5px; left: 30px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px;
+  background: var(--negative); color: #fff; font: 600 11px/16px var(--mono); text-align: center; }
+
+main { margin-left: var(--rail); padding: 28px var(--pad) 64px; min-height: 100vh; }
+/* Focus moves here on navigation so a screen reader starts at the new view;
+   a ring around the whole page would say nothing. */
+main:focus, main:focus-visible { outline: none; }
+
+/* ── Title row ──────────────────────────────────────────────────────────── */
+
+.title { display: flex; align-items: flex-start; gap: 16px; margin-bottom: var(--gap); }
+.title > div:first-child { flex: 1; min-width: 0; }
+.crumb { display: block; color: var(--muted); font-size: 12px; margin-bottom: 2px; }
+.crumb a:hover { color: var(--text); }
+h1 { display: flex; align-items: center; gap: 12px; font: 600 26px/32px var(--sans); letter-spacing: -.01em; }
+h1 > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.finding { margin-top: 6px; font-size: 14px; line-height: 22px; max-width: 70ch; }
+.finding a { border-bottom: 1px solid var(--accent); }
+.meta { margin-top: 2px; color: var(--muted); font-size: 13px; }
+.meta > * + *::before { content: "·"; margin: 0 8px; color: var(--faint); }
+.actions { display: flex; align-items: center; gap: 8px; flex: none; flex-wrap: wrap; justify-content: flex-end; }
+
+h2 { font: 600 15px/20px var(--sans); }
+
+/* ── Controls ───────────────────────────────────────────────────────────── */
+
+.btn { display: inline-flex; align-items: center; justify-content: center; height: 34px; padding: 0 16px;
+  border: 1px solid var(--control); border-radius: 999px; background: none; color: var(--text);
+  font-weight: 500; white-space: nowrap; cursor: pointer; }
+.btn:hover { border-color: var(--faint); }
+.btn:active { transform: translateY(1px); }
+.btn.primary { background: var(--primary); border-color: var(--primary); color: var(--primary-ink); }
+.btn.primary:hover { opacity: .88; }
+.btn.danger { color: var(--negative); }
+.btn.small { height: 28px; padding: 0 12px; font-size: 12px; }
+.btn[disabled] { opacity: .55; cursor: default; }
+.link { background: none; border: 0; padding: 0; color: var(--text); cursor: pointer;
+  border-bottom: 1px solid var(--control); }
+.link:hover { border-color: var(--text); }
+
+.field { display: block; margin-bottom: 16px; }
+.field > span { display: block; font-weight: 500; margin-bottom: 6px; }
+.field small { display: block; margin-top: 6px; color: var(--muted); font-size: 12px; }
+.field small.neg { color: var(--negative); }
+input[type="text"], input[type="number"], select, textarea { width: 100%; height: 34px; padding: 0 12px;
+  background: var(--surface); border: 1px solid var(--control); border-radius: 6px; }
+input::placeholder, textarea::placeholder { color: var(--faint); }
+textarea { height: auto; min-height: 200px; padding: 10px 12px; line-height: 19px; resize: vertical; display: block; }
+select { appearance: none; padding-right: 32px; cursor: pointer; }
+.select { position: relative; display: block; }
+.actions .select { min-width: 180px; }
+.select::after { content: ""; position: absolute; right: 14px; top: 50%; width: 6px; height: 6px; margin-top: -5px;
+  border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(45deg); pointer-events: none; }
+.row3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.row2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+
+/* ── Cards and the grid ─────────────────────────────────────────────────── */
+
+/* Two thirds and a third: at 1440 the canvas is 1440 − 56 − 2×32 = 1320,
+   and (1320 − 24) splits 864 + 432. One gap, both ways. */
+.grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: var(--gap); margin-bottom: var(--gap); }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; box-shadow: var(--shadow);
+  padding: 16px var(--card-pad) var(--card-pad); min-width: 0; }
+.card > header { display: flex; align-items: baseline; gap: 12px; margin-bottom: 12px; }
+.card > header h2 { flex: 1; }
+.card > header .note { color: var(--muted); font-size: 13px; }
+.card.flush { padding-bottom: 6px; }
+.legend { display: flex; gap: 14px; color: var(--muted); font-size: 13px; }
+.legend i { display: inline-block; width: 8px; height: 8px; margin-right: 6px; background: var(--bar); }
+.legend i.failed { background: var(--negative); }
+
+.empty { padding: 10px 12px; border: 1px dashed var(--control); border-radius: 6px; color: var(--muted); }
+.error { padding: 10px 12px; border-radius: 6px; background: var(--pill-negative-bg); color: var(--pill-negative-ink); }
+.error button { margin-left: 8px; }
+
+/* ── The run strip ──────────────────────────────────────────────────────── */
+
+/* The chart takes whatever height its row gives the card, so it ends level
+   with the failures beside it instead of leaving a band under itself. */
+.card.chart { display: flex; flex-direction: column; }
+#strip { position: relative; flex: 1; min-height: 200px; }
+.strip { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
+.strip text { fill: var(--faint); font: 11px var(--mono); }
+.strip .gridline { stroke: var(--grid); stroke-width: 1; }
+.strip .base { stroke: var(--control); stroke-width: 1; }
+.strip .done { fill: var(--bar); }
+.strip .fail { fill: var(--negative); }
+.strip-note { margin-top: 8px; color: var(--muted); font-size: 12px; }
+
+/* ── Lists inside cards: a 28px pitch ───────────────────────────────────── */
+
+.feed li { display: flex; align-items: center; gap: 10px; height: 28px; min-width: 0; }
+.feed li > a { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.feed li > a:hover { text-decoration: underline; }
+.feed time, .feed .q { color: var(--muted); font-size: 13px; flex: none; }
+.dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--faint); }
+.dot.failed { background: var(--negative); }
+
+.fails li { padding: 9px 0; border-top: 1px solid var(--rule); }
+.fails li:first-child { border-top: 0; padding-top: 0; }
+.fails a { display: block; }
+.fails a:hover b { text-decoration: underline; }
+.fails .line { display: flex; gap: 12px; align-items: baseline; }
+.fails b { flex: 1; min-width: 0; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fails time { color: var(--muted); flex: none; }
+.fails p { color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ── Tables ─────────────────────────────────────────────────────────────── */
+
+table { width: 100%; border-collapse: collapse; }
+th { height: 36px; padding: 0 12px; color: var(--muted); font-size: 12px; font-weight: 400; text-align: left; white-space: nowrap; }
+td { height: 42px; padding: 0 12px; border-top: 1px solid var(--rule); white-space: nowrap; }
+th:first-child, td:first-child { padding-left: 0; }
+th:last-child, td:last-child { padding-right: 0; }
+th.num, td.num { text-align: right; }
+th.num { font-family: var(--sans); font-size: 12px; }
+td.end, th.end { text-align: right; }
+td.id-cell { width: 36%; max-width: 0; }
+td.id-cell > * { display: block; overflow: hidden; text-overflow: ellipsis; }
+td.two { height: 56px; }
+td .sub { color: var(--muted); font-size: 13px; line-height: 18px; }
+td .phone { display: none; }
+tbody tr.go { cursor: pointer; }
+tbody tr.go:hover td.id-cell b, tbody tr.go:hover td.id-cell > a { text-decoration: underline; }
+td b { font-weight: 500; }
+.zero { color: var(--faint); }
+
+.pill { display: inline-block; flex: none; height: 20px; padding: 0 8px; border-radius: 4px; white-space: nowrap;
+  background: var(--pill-bg); color: var(--pill-ink); font: 500 12px/20px var(--sans); letter-spacing: 0; }
+.pill.failed { background: var(--pill-negative-bg); color: var(--pill-negative-ink); }
+.pill.paused { background: var(--pill-warning-bg); color: var(--pill-warning-ink); }
+
+/* Tabs: a full-width rule, and the same 1px accent line as the rail. */
+/* The rule is an inset shadow so that a tab's own line can sit on it: a
+   scrolling row clips anything that hangs below its box. */
+.tabs { display: flex; gap: 24px; box-shadow: inset 0 -1px 0 var(--border); margin-bottom: var(--gap); overflow-x: auto; scrollbar-width: none; }
+.tabs a { flex: none; padding: 8px 0 9px; color: var(--muted); border-bottom: 1px solid transparent; }
+.tabs a:hover { color: var(--text); }
+.tabs a[aria-current="true"] { color: var(--text); border-bottom-color: var(--accent); }
+.tabs .num { margin-left: 6px; font-size: 12px; }
+.more { display: flex; align-items: center; gap: 16px; margin-top: 16px; color: var(--muted); font-size: 12px; }
+
+/* ── One job ────────────────────────────────────────────────────────────── */
+
+.facts { display: grid; grid-template-columns: auto minmax(0, 1fr); }
+.facts dt, .facts dd { min-height: 30px; padding: 5px 0; border-top: 1px solid var(--rule); }
+.facts dt { color: var(--muted); }
+.facts dd { padding-left: 16px; text-align: right; overflow-wrap: anywhere; }
+.facts dt:first-of-type, .facts dd:first-of-type { border-top: 0; }
+.facts a { border-bottom: 1px solid var(--accent); }
+pre { margin: 0; padding: 12px 14px; background: var(--ground); border: 1px solid var(--border); border-radius: 6px;
+  font-size: 12px; line-height: 19px; overflow: auto; max-height: 420px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.stack { display: grid; gap: var(--gap); align-content: start; min-width: 0; }
+.attempt { padding: 12px 0; border-top: 1px solid var(--rule); }
+.attempt:first-of-type { border-top: 0; padding-top: 0; }
+.attempt .line { display: flex; gap: 12px; align-items: baseline; }
+.attempt .line p { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.attempt time { color: var(--muted); font-size: 12px; flex: none; }
+.attempt details { margin-top: 6px; }
+.attempt summary { color: var(--muted); font-size: 12px; cursor: pointer; }
+.attempt pre { margin-top: 8px; max-height: 260px; }
+.logs li { display: flex; gap: 12px; min-height: 28px; padding: 4px 0; align-items: baseline; }
+.logs time { color: var(--muted); font-size: 12px; flex: none; }
+.logs span { overflow-wrap: anywhere; }
+.confirm { display: inline-flex; align-items: center; gap: 8px; }
+.said { margin: 0 0 var(--gap); padding: 10px 12px; border-radius: 6px; background: var(--raised); }
+.said.neg { background: var(--pill-negative-bg); color: var(--pill-negative-ink); }
+.said a { border-bottom: 1px solid var(--accent); }
+
+/* ── Tablet: panels stack once a third would be under ~340px ────────────── */
+
+@media (max-width: 1100px) {
+  .grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* ── Phone: the rail becomes a bottom bar, a table row two lines ────────── */
+
+@media (max-width: 640px) {
+  :root { --pad: 16px; --gap: 16px; --card-pad: 16px; }
+  .rail { inset: auto 0 0 0; width: auto; height: 56px; flex-direction: row; padding: 0;
+    border-right: 0; border-top: 1px solid var(--border); padding: 0 6px; }
+  .rail a, .rail button { flex: 1; height: 56px; align-content: center; gap: 3px; }
+  .rail .mark { display: none; }
+  .rail span { display: block; font-size: 11px; line-height: 13px; }
+  .rail .rail-end { margin-top: 0; }
+  .rail [aria-current="page"]::after { inset: -1px 30% auto 30%; width: auto; height: 1px; }
+  .rail .count { left: 50%; margin-left: 4px; top: 4px; }
+  main { margin-left: 0; padding: 20px var(--pad) 88px; }
+  h1 { font-size: 22px; line-height: 28px; }
+  .title { flex-direction: column; }
+  .actions { justify-content: flex-start; }
+  .btn { height: 44px; }
+  .btn.small { height: 36px; }
+  th.opt, td.opt { display: none; }
+  td .phone { display: block; }
+  td, td.two { height: 56px; padding-top: 10px; padding-bottom: 10px; }
+  td .sub.id { display: none; }
+  td.id-cell { width: 100%; }
+  input[type="text"], input[type="number"], select { height: 44px; font-size: 16px; }
+  textarea { font-size: 14px; }
+  .row3 { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  #strip { min-height: 170px; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .btn, .rail a, .rail button, .tabs a { transition: color .12s, border-color .12s, opacity .12s; }
+}

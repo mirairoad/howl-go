@@ -2,6 +2,8 @@ package observe
 
 import (
 	"context"
+	"strconv"
+	"strings"
 	"sync"
 )
 
@@ -43,6 +45,35 @@ func (r *Recorder) Current(ctx context.Context) Span {
 		return s
 	}
 	return noop{}
+}
+
+// Inject implements Carrier: the span on ctx, as a string that means
+// something only to the Recorder that wrote it.
+func (r *Recorder) Inject(ctx context.Context) string {
+	s, ok := ctx.Value(recordedKey{}).(*Recorded)
+	if !ok {
+		return ""
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i, known := range r.spans {
+		if known == s {
+			return "recorded-" + strconv.Itoa(i)
+		}
+	}
+	return ""
+}
+
+// Extract implements Carrier: a span opened with the returned context has
+// the injected one as its Parent, as if no process boundary had been crossed.
+func (r *Recorder) Extract(ctx context.Context, carried string) context.Context {
+	i, err := strconv.Atoi(strings.TrimPrefix(carried, "recorded-"))
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err != nil || i < 0 || i >= len(r.spans) {
+		return ctx
+	}
+	return context.WithValue(ctx, recordedKey{}, r.spans[i])
 }
 
 // Spans is everything recorded so far, in the order it was opened.

@@ -1883,6 +1883,321 @@ render of one paragraph, 1% of `BenchmarkPageComplex` (22.0 → 22.3 µs) and
 under 1% of the 90 µs loopback request. Worth knowing where it is; not worth
 an `Enabled()` branch in every call site yet.
 
+## Jobs: hound, ported
+
+`core/jobs` is hound — the TypeScript job queue this framework's author already
+runs — in Go, inside the main module. The brief had one hard line in it: the
+Redis round trips took a long time to get fast and solid, so they do not
+change. Everything else followed from taking that literally.
+
+### The storage is the specification
+
+The key layout, the claim script and every command sequence are hound's,
+unchanged: the same pipelines, in the same order, with the same commands in
+them. That is a stronger claim than "it behaves the same", and it is held by a
+test rather than by care. The Redis client has an unexported `trace` hook that
+sees each write as a list of commands; `redis_test.go` runs the engine against
+a RESP server and asserts the sequences by name:
+
+| operation | round trips |
+|---|---|
+| emit | 2 — `[SET, ZADD idx, ZADD registry¹]`, then `[ZADD q]` |
+| emit a batch | 1 per 200 jobs — one `MULTI … EXEC` |
+| a poll that finds nothing | 1 — `EVAL` |
+| claim → run → complete | 6 for the first job of a poll, 4 for each further one |
+| a retry | 3 after the failure is recorded |
+| a Reaper sweep reclaiming one job | 9, six of them the per-queue index trim and scan |
+
+¹ once per process per queue.
+
+A change that adds a command, splits a pipeline or reorders two writes fails
+there. The quirks went across with the sequences — the processor and the Hound
+each keep their own "queues I have registered" set, so a retry re-registers a
+queue the emit already registered; several early-return paths ack twice. They
+are a `ZADD` and a `ZREM` that hound sends, so this sends them.
+
+### A Redis client, written here
+
+The framework's `go.mod` has one dependency, and three nested modules exist to
+keep it that way. A fourth for jobs was the obvious move and the brief ruled it
+out: baked in, not a separate option. So `jobs.NewRedis` is a client written
+against the standard library — RESP2, one connection, the dozen commands the
+engine uses, 750 lines.
+
+One property of it is load-bearing. ioredis writes every caller's command to
+one socket and matches replies by order, so ten handlers finishing at once are
+ten requests in flight, not ten waiting for a connection. The Go client does
+the same: a mutex orders the writes, a FIFO of pending calls orders the
+replies, one goroutine reads. A pool would have been the idiomatic Go answer
+and would have changed what a "round trip" costs under concurrency, which is
+the thing that was not to change. Everything it does not do — cluster,
+sentinel, RESP3 — is behind `jobs.Storage`, fourteen methods, for the
+application that needs them.
+
+### The Spec way, and what the path does not decide
+
+`jobs.Define(jobs.Spec[D]{…})` is `api.Define` for work instead of requests:
+one file per job under `server/jobs`, a generated table, `h.Register(FsJobs()...)`.
+The symmetry stops at the name. An endpoint's file is its URL; a job's file is
+not its event. `fsapis` can inject the path with `api.At` because nothing needs
+a URL before the table exists — but `tasks.Welcome.Emit(h, data)` needs the
+event the moment the package initialises, long before any table. So `Name`
+stays in the Spec, as hound keeps it in `defineJob`, and the tree is
+organisation only.
+
+That left `fsjobs` with no file-name modifiers, and the convention says an
+unknown modifier is a hard error — so a dot in a job's file name is one.
+`digest.cron.job.go` looks like it should mean something; silently meaning
+nothing is how a convention rots.
+
+Hound has a second generator, for a typed client and a job map. It has no
+counterpart, because the reason for it does not exist: `Job[D]` carries `D`, so
+`Welcome.Emit` is typed at the call site and `jobs.Client` — the same emits
+over the HTTP gateway — is typed by the job handed to it.
+
+### What the tests found
+
+The suite is hound's own, ported — 13 files, ~200 cases — plus the wire tests.
+348 cases pass in two seconds and cover 84% of statements; the 349th is
+the live-Redis test, skipped unless `REDIS_URL` is set. Four things came out of it that were not
+in the brief.
+
+**A job id is not "keys sorted".** Hound hashes `JSON.stringify(sortKeys(payload))`,
+and the first port sorted keys. `{"10":…, "9":…}` then hashed differently in
+the two runtimes, because a JavaScript object does not keep insertion order
+for keys that look like array indices: they come first, numerically, whatever
+order `sortKeys` inserted them in. A payload keyed by numeric ids is an
+ordinary payload, and a Go emitter and a Deno waiter would have disagreed
+about which job it was. The fix is a canonical encoder that orders keys as V8
+does — indices numerically, then the rest by UTF-16 code unit — and escapes
+strings as `JSON.stringify` does (`<`, `>`, `&`, U+2028 and U+2029 raw, which
+`encoding/json` cannot be told to do). What caught it, and now pins it:
+`testdata/hound_golden.json`, 120 ids and 216 cron fire times computed by
+hound's own TypeScript under deno.
+
+**Pausing a queue lost its jobs — in hound.** The handler returns early for a
+paused queue, with a comment saying the job is left in the processing set; the
+processor wrapper around it then acks, which removes it. The job is in neither
+sorted set, its record says `waiting`, and nothing will claim it again. This is
+the one place the port deliberately does something else: the job goes back to
+the queue, in the same single round trip the ack was.
+
+That fix had a bug of its own, found while writing its documentation. A job put
+back is due again at once, and the consumer only sleeps when a poll finds
+nothing — so a paused queue would have been claimed and requeued as fast as
+Redis answers, for as long as the pause lasted. The pause flag is read in the
+round trip each job already makes, which is why an unpaused queue pays nothing
+for the feature and why it cannot be asked about before claiming without
+adding a command to the hot path. So the consumer learns it instead: the first
+job that finds its queue paused holds the queue for one poll interval, and
+then a single job is claimed to look again. A paused queue costs 4 round trips
+per interval whatever is waiting in it (`TestRoundTripsPausedQueue`).
+
+**`Jobs.Get` can prefer a failed attempt to the success after it.** A failed
+execution is written with `timestamp: now`; a completed one keeps the
+timestamp the job was emitted with. `get` picks the newest by that field, so a
+job that failed once and then succeeded is reported as failed. `find` reads the
+index scores, which are transition times, and gets it right. Kept as it is —
+it is hound's, and a record's `timestamp` is not this port's to redefine — and
+written down here so it is found by reading rather than by a dashboard.
+
+**A handler's `attempts` is ignored for emitted jobs.** Hound's README
+registers `{ queue: "sync", attempts: 3 }`; the code reads `attempts` from the
+handler only when scheduling a cron, and an emit knows only its own options.
+By name — `h.Emit("x", data)` — this is unchanged. Through the typed value it
+is not: `Welcome.Emit` fills in the Spec's `Attempts` when the call names none,
+for the reason it fills in the queue. A Spec that declares a retry budget its
+own emit ignores is a contract with a hole in it.
+
+### Against a real Redis, and against hound
+
+Written without a Redis server; run against one afterwards — Redis 8.12.2 in
+Docker — and against hound itself (d2ee707, Deno 2.9.8, ioredis 5) on the same
+server.
+
+`TestLiveRedis` passes: the claim script, the pub/sub and the engine, and
+again with `requirepass` set. It leaves the database it used empty.
+
+**The same calls leave the same keyspace.** One scenario — four emits, one
+delayed with a priority and a retry budget, one with its own id, and a batch
+of three — written by each implementation into its own database: 14 keys,
+identical once the clock is masked, down to the order of the fields in a
+record. A second — one job that succeeds, one that fails three times — run by
+each implementation's worker: 7 keys, identical but for `errors[].stack`,
+which a Go error does not have.
+
+**The server counts the same commands.** `INFO commandstats`, reset before
+each run. Emitting: 7 `SET`, 17 `ZADD`, 1 `MULTI`/`EXEC`, from both. Working:
+8 `DEL`, 20 `GET`, 12 `SET`, 23 `ZADD`, 16 `ZREM`, from both; `EVAL` 52 against
+53, which is how many times each happened to poll in 2.5 s. The round-trip
+tests count writes on this side of the socket; this is the other side
+agreeing about what arrived.
+
+**Each runs the other's jobs.** Hound emits, this worker processes; this
+emits, hound's worker processes; `emitAndWait` on one resolved by a handler
+on the other through `hound:job.finished`, both ways, a failure arriving with
+its message.
+
+One field differs and nothing reads it: `state.options.delay` is epoch
+milliseconds here, where hound echoes back whatever it was given — the same
+number for a number, an ISO string for a `Date`.
+
+The server restarted under a running application: 12 failed claims over
+1.3 s, then the job emitted meanwhile ran. That run is also where a logger
+captured at `New` — before `main` had installed its own — turned out to write
+every one of those errors as an INFO line beginning "ERROR"; `Options.Log`
+now defaults to `slog.Default()` looked up per record.
+
+Still only against the server in the test binary: `rediss://`.
+
+### A cron that fans out, run on both
+
+The toy app's `scheduled.FanOut` is a cron whose handler loops ten times and
+emits a step each time — one with a priority, one delayed, two with a retry
+budget — onto a handler with a `Concurrency` of 2 under four workers. The same
+ten jobs, same ids, were given to hound on the same server.
+
+Both run all ten once, never more than two at a time, the delayed step 3.1 s
+after the tick, the retries at the same distances. Two things were not in
+either codebase's comments.
+
+**Who gets the slots.** Hound gives the priority step a slot in the first
+pair, every run. The port, as first written, started any two: four goroutines reach
+a two-slot limit in whatever order the scheduler and the socket gave them,
+where hound has one thread and replies in the order the requests went out.
+A priority job could be claimed first and run last. `message.awaitTurn` makes
+the limit a line in dispatch order — no round trip, no wait but the previous
+message's own — and `TestHandlerSlotsGoToTheHeadOfTheClaim`, which failed 97
+runs in 100 without it, passes 200 in 200. Past the first claim neither has an
+order: hound's own three runs went 2 3 4 5 6 10 7, then 10 2 7 4 6 3 5, then
+2 7 3 4 5 10 6.
+
+**Retries.** Fixed, exponential, the one-hour cap, no budget, a `shouldRetry`
+veto and a job that recovers, run by each on the same server: 18 keys, the
+same but for `errors[].stack`, down to the line each retry leaves on the job —
+`retrying — attempt 3, delay 400ms`. `TestRetryStrategies` holds the port to
+those lines.
+
+**What "the order emitted" is worth.** Not much, in either. The score is the
+due time less the priority plus `seq × 0.0001`, and a `float64` holding an
+epoch in milliseconds resolves 0.00024: ten consecutive emits land on five
+scores, ten thousand on 4,097, and Redis orders a tie by member, which is a
+hash. Hound's own queue shows the same fractions — .0002, .0005, never .0001.
+So the toy app's step 2 ran before its step 1 on one of the two ticks watched,
+and would under hound. Kept: the score is on the wire and two kinds of worker have
+to agree about a shared queue. The priority is exact, and the tests and the
+docs now promise only that.
+
+**What a full limit costs.** A job that finds no slot is put back at the score
+it was emitted with plus one poll interval. That holds it back once. After
+that it is due the moment it is put back, and it is claimed and put back for
+as long as the handler is full — which is why a freed slot is taken in a
+millisecond or two, and why the server counted 33,084 commands from hound and
+44,866 from this port for those ten jobs, against 524 with the limit removed.
+The port is the same loop on a faster client. Kept, because it is hound's and
+the brief was to leave the traffic alone, and written on `Spec.Concurrency`
+where it will be read: ten 200 ms jobs two at a time are 35,842 commands
+behind a limit and 178 on a Hound of their own with `Options.Concurrency: 2`,
+in the same 1.3 s. If it is ever changed it should be changed in hound too —
+adding the interval to now instead of to the emit time ends the loop, and
+costs a freed slot up to a poll interval of idleness.
+
+### One engine, a goroutine per job
+
+Hound runs in one thread: its `concurrency` is how many handlers may be
+awaiting at once. The port keeps the shape — one loop claims, a bounded
+number of jobs run — and makes each running job a goroutine, because that is
+what a Go program would expect `Concurrency` to mean and it costs nothing to
+give. Sixteen jobs of 200 ms of CPU, on 16 threads: 3,112 ms at
+`Concurrency: 1`, 794 at 4, 286 at 16. Hound: 3,229, 3,217 and 3,208.
+
+No worker threads and no pool of engines were added. A second engine on the
+same queues would claim from them to feed the same cores, and the goroutines
+already reach all of them; "more workers" stays what it is in
+hound, more processes on the same Redis. The loop that claims is still one
+goroutine, on purpose: it is what makes the order of a claim mean something,
+and the one place that order was lost to goroutines — the handler limit,
+above — is where it had to be put back by hand.
+
+The cost is the one every Go program pays: two handlers that write the same
+map are a data race here and were not in hound. It is in the docs, in bold.
+
+### A trace that crosses the queue
+
+A job span that starts a new trace is half a trace: the request that emitted
+the job ends, and the work it asked for appears somewhere else with no line
+between them. Joining them needs the emitter's `traceparent` to travel with
+the job, and the only place it can travel without a round trip is the record
+the emit already writes. So it is a field on the record — `traceparent`,
+omitted when empty, which a hound worker reading the same Redis ignores.
+
+`core/observe` could not say any of that: it had `Start` and `Current`, and
+neither names a span in a way another process can use. It gained an optional
+`Carrier` — `Inject(ctx) string`, `Extract(ctx, carried) context.Context` —
+that a tracer implements if it can; the `otel` module does, with the W3C
+propagator, and the framework's root module still imports no SDK. A tracer
+that is not a Carrier costs a job nothing and leaves it a root span, which is
+what it was before.
+
+Three decisions inside that. `Emit` outside a handler carries nothing, because
+it takes no context — the caller who wants the link uses `EmitAsync(ctx, …)`,
+and the docs say so rather than the engine guessing at a context it was not
+given. A cron tick clears the field: a cron re-enqueues itself after every
+run, and carrying the trace forward would chain every tick of a job's life
+into one trace. And a run overwrites the field with its own span before it
+finishes, so a retry is a child of the attempt that failed and the finished
+record names the trace the run is in — which is the id the dashboard shows.
+
+The payload goes on the span redacted, under `jobs.Options.Trace`, by the same
+`observe.Render` a db filter goes through. The metrics are the `otel` module's
+existing trick, a histogram per `howl.kind` at `End`: `howl.job.duration`,
+`howl.job.errors`, and `howl.job.wait` from an attribute, because the time a
+job spent due and unclaimed is the one number that says whether there are
+enough workers, and it is over before the span starts.
+
+### A dashboard in the binary
+
+The management API was "what a dashboard is built on" with no dashboard on it.
+`jobs.Dashboard` is one: an `http.Handler` whose page is three embedded files —
+65,353 bytes, 18,090 gzipped — in plain DOM JavaScript. Not templ and not
+wasm, though this is a templ framework: a page under an application's route
+tree would need that application's shell, generator and build, and the point
+of the handler is that mounting it is the whole installation. `core/runtime`
+already embeds `app.js` the same way.
+
+**The guard is required.** `Dashboard` panics without `Guard`, and `jobs.Open`
+is the value that says there is none. The gateway's bearer token would have
+been the easy reuse and the wrong one: a browser cannot send it without the
+page holding it, and an application with sessions already has the check. Two
+things the guard cannot do are done here — a header every write must carry
+(another site can make the browser POST, not add a header) and a
+Content-Security-Policy with no inline script, on a page that builds every
+node from text. A test sends markup as a payload and checks it arrives as
+text.
+
+**A status is where the job is now.** The first run of the page said 3 jobs had
+failed in the last fifteen minutes and that 7 were failed on the queue, while
+its own list showed 3. All three were right: `Queues.Stats` counts a job under
+every state it has a record in, and four of the seven had failed an attempt
+and then completed. That is hound's answer and stays the gateway's; a screen
+whose job is "what needs attention" needs the other one. `JobsAPI.latest` is
+the dedupe `Find` already did — newest record per job — pulled out so the
+dashboard can count by it and filter a tab by it. Same five reads per queue as
+`Stats`; the number on the overview is now the length of the list behind it.
+
+**The history is memory.** "Finished in the last 15 minutes" wants a count per
+quarter-minute. Kept in Redis it is a write per job on the path the brief said
+not to lengthen, so it is a ring of sixty counters in the process that serves
+the page, fed by `OnJobFinished`. It starts when the process does and sees
+other workers only through a Broker — both stated on the page's docs rather
+than papered over. In return a queue draining ten thousand jobs moves the
+strip from the event stream and costs the dashboard no reads at all; the
+counts catch up on the next poll.
+
+Measured, against a counting `Storage`: the overview is 1 + 7 round trips per
+queue (8, 15, 22 and 43 for one, two, three and six queues), a queue's list is
+6, and both are polled every five seconds only while the tab is visible.
+
 ## 17. Open questions
 
 - **TinyGo** — would it bring 1.71 MB gzipped down to the 200–800 KB range, and
