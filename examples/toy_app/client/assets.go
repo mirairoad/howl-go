@@ -1,6 +1,9 @@
+//go:build !howldev
+
 // Package client holds the application's browser-side assets. The embed lives
-// here, one directory above public/, because go:embed refuses a `..` path and
-// two binaries now need the same files: the server and the desktop shell.
+// here, one directory above public/, because go:embed refuses a ".." path and
+// every binary that serves the files — the server, a desktop shell — needs the
+// same ones.
 package client
 
 import (

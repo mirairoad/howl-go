@@ -45,7 +45,7 @@ a := app.New(app.Config{
     Routes:   pages.FsClientRoutes(),   // generated from client/pages/
     Shell:    pages.App,                // its app.templ
     NotFound: pages.NotFound,
-    Public:   public,                   // its own css; app.js comes from core
+    Public:   client.Public(),          // its own css, from client/assets.go; app.js comes from core
     Data:     data,                     // context for every render
 	Bootstrap: func(ctx context.Context, path string) any {
 		return state.Get[AppState](ctx)    // runtime state restored before wasm renders
@@ -335,7 +335,7 @@ the path through `router.Lookup`, exactly as the server does:
 | steady-state render | **0.08 ms** |
 | bytes per navigation | **0** — server not contacted |
 | works for never-visited routes | **yes** (a prefetch cache cannot) |
-| `client/public/views.wasm` | 8.3 MB raw, **2.27 MB gzipped** |
+| `client/public/views.wasm` | 8.3 MB raw, 2.27 MB gzipped, **1.66 MB Brotli** |
 
 This is the thing a JS framework structurally cannot do: one component
 definition, server-rendered for SEO and client-rendered for interaction, no

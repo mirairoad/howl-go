@@ -334,9 +334,10 @@ func tools() []tool {
 				"page comes out wired to it. Refuses to overwrite.",
 			InputSchema: object(map[string]any{
 				"dir": dirProp["dir"],
-				"kind": map[string]any{"type": "string", "enum": []string{"page", "endpoint", "store", "collection"},
+				"kind": map[string]any{"type": "string", "enum": []string{"page", "endpoint", "store", "collection", "assets"},
 					"description": "what to create; \"store\" is the browser-side reactive store (domain + signals), " +
-						"\"collection\" is a db document type"},
+						"\"collection\" is a db document type, \"assets\" is client/assets.go and its howldev twin — " +
+						"the embed of client/public that `howl dev` builds without; takes no other argument"},
 				"path": str("the URL this should serve, e.g. /reports or /blog/{id} or /api/reports; ignored for a collection"),
 				"name": str("display name; the page label, the endpoint's Name, or the collection/table name (e.g. users)"),
 				"method": map[string]any{"type": "string", "enum": []string{"GET", "POST", "PUT", "PATCH", "DELETE"},

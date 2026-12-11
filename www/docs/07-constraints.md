@@ -44,4 +44,4 @@ In `net/http`'s `ServeMux`, `GET /` matches everything. The root route must be r
 
 ## Generated code must be committed
 
-`*_templ.go` and `fsroutes_gen.go` are generated Go source and belong in version control, so consumers and CI need only the Go toolchain. The `templ` CLI is a `tool` directive in `go.mod` — nothing is installed globally.
+`*_templ.go`, `fsroutes_gen.go` and `fsroutes_wasm_gen.go` are generated Go source and belong in version control, so consumers and CI need only the Go toolchain. The `templ` CLI is a `tool` directive in `go.mod` — nothing is installed globally.

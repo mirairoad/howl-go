@@ -19,7 +19,8 @@ import (
 )
 
 // Static serves an fs.FS with the three things net/http's FileServer leaves to
-// you: an ETag, a Cache-Control, and a compressed copy.
+// you: an ETag, a Cache-Control, and a compressed copy — gzip made here, and
+// Brotli where the build left one (see precompressed).
 //
 // Compression happens once per file and is kept, which is the difference that
 // matters at this scale — once per process, not per Static: every App in a test
@@ -60,6 +61,7 @@ type entry struct {
 	ctype string
 	raw   []byte
 	gz    []byte // nil when compression did not pay
+	br    []byte // nil unless the build left a Brotli copy of exactly these bytes
 	etag  string
 	// stamp is what the file looked like when this entry was built, so Reload
 	// can tell "changed" from "asked for again".
@@ -143,12 +145,25 @@ func (s *Static) Handler() http.Handler {
 		}
 
 		body, etag := e.raw, e.etag
-		if e.gz != nil && acceptsGzip(r) {
-			// A different encoding is a different representation, so it needs
-			// its own validator — otherwise a cache can answer a plain request
-			// with gzipped bytes it stored under the same ETag.
+		// A different encoding is a different representation, so it needs its
+		// own validator — otherwise a cache can answer a plain request with
+		// compressed bytes it stored under the same ETag.
+		//
+		// Brotli first, where the build made one: 1.65 MB of wasm against
+		// gzip's 2.25. Every browser asks for it, over HTTPS; over plain HTTP
+		// none does, and gzip is still there.
+		switch {
+		case e.br != nil && accepts(r, "br"):
+			body, etag = e.br, strings.TrimSuffix(e.etag, `"`)+`-br"`
+			h.Set("Content-Encoding", "br")
+		case e.gz != nil && accepts(r, "gzip"):
 			body, etag = e.gz, strings.TrimSuffix(e.etag, `"`)+`-gz"`
 			h.Set("Content-Encoding", "gzip")
+		}
+		if e.br != nil || e.gz != nil {
+			// On the plain response too: it is one of the representations a
+			// cache has to keep apart, and it is the one it would otherwise
+			// hand to everybody.
 			h.Add("Vary", "Accept-Encoding")
 		}
 		h.Set("ETag", etag)
@@ -272,6 +287,7 @@ func (s *Static) load(name string) (*entry, error) {
 			e.gz = compress(raw)
 		} else {
 			e.gz = compressOnce(sum, raw)
+			e.br = s.precompressed(name, sum, len(raw))
 		}
 	}
 
@@ -321,6 +337,28 @@ func compressOnce(sum [sha256.Size]byte, raw []byte) []byte {
 	c := v.(*compression)
 	c.once.Do(func() { c.gz = compress(raw) })
 	return c.gz
+}
+
+// precompressed is the Brotli copy of a file, if the build left one.
+//
+// Brotli is not made here. At the setting worth having it takes seconds on a
+// wasm binary, and the standard library has no encoder, so core/cmd/precompress
+// does it at build time and leaves views.wasm.9f8c2a1b3c4d5e6f.br beside
+// views.wasm. The sixteen characters are the hash of the bytes it was made
+// from — the ETag's — and that is the whole of the check: this cannot decode a
+// copy to compare it, so a copy is trusted because of what it is called, and
+// one left over from an earlier build is under a name nobody looks for.
+//
+// Not under Reload. The dev server reads a directory that changes on every
+// save and is a few milliseconds from the browser.
+func (s *Static) precompressed(name string, sum [sha256.Size]byte, size int) []byte {
+	e, err := s.load(name + "." + hex.EncodeToString(sum[:8]) + ".br")
+	if err != nil || len(e.raw) == 0 || len(e.raw) >= size {
+		return nil
+	}
+	// Through load, so the copy Warm reads as a file in its own right and the
+	// copy served for its source are one slice rather than two.
+	return e.raw
 }
 
 // compress is raw at gzip's best compression, or nil when the result is not
@@ -392,12 +430,24 @@ func compressible(ctype string) bool {
 	return false
 }
 
-func acceptsGzip(r *http.Request) bool {
+// accepts reports whether the request lists encoding and has not refused it
+// with q=0. No wildcard: `*` would mean a client that named neither is sent
+// whichever this prefers, and one that has never heard of br cannot say so.
+func accepts(r *http.Request, encoding string) bool {
 	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
-		name, q, _ := strings.Cut(strings.TrimSpace(part), ";")
-		if strings.EqualFold(name, "gzip") {
-			return !strings.Contains(strings.ReplaceAll(q, " ", ""), "q=0")
+		name, params, _ := strings.Cut(part, ";")
+		if !strings.EqualFold(strings.TrimSpace(name), encoding) {
+			continue
 		}
+		q, weighted := strings.CutPrefix(strings.ReplaceAll(params, " ", ""), "q=")
+		if !weighted {
+			return true
+		}
+		// Only zero is a refusal. Reading "q=0.8" as one — which looking for
+		// the text "q=0" does — serves the uncompressed file to a client that
+		// asked for the compressed one.
+		weight, err := strconv.ParseFloat(q, 64)
+		return err != nil || weight > 0
 	}
 	return false
 }

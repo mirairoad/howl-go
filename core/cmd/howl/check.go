@@ -105,6 +105,7 @@ func runCheck(root string, build bool) checkResult {
 	out = append(out, lintJobs(root, files)...)
 	out = append(out, lintCollections(root, files)...)
 	out = append(out, lintGenerated(root, files)...)
+	out = append(out, lintEmbed(root, files)...)
 	if build {
 		out = append(out, lintBuild(root)...)
 	}
@@ -1742,6 +1743,76 @@ func lintGenerated(root string, files []sourceFile) []Diagnostic {
 	return out
 }
 
+// lintEmbed finds client/public embedded into a build the dev server makes.
+//
+// `howl dev` serves /static/ from the directory and never opens the embedded
+// copy, but compiles it in all the same — and client/public holds views.wasm,
+// which a page save rewrites. So each save archived the directory again into
+// the build cache and linked it again into the binary: 6.7 MB of the example
+// app's 7.7 MB per save. The embed belongs behind //go:build !howldev, with a
+// twin that returns the directory.
+//
+// A warning, because the application is correct either way; only its disk and
+// its rebuilds pay.
+func lintEmbed(root string, files []sourceFile) []Diagnostic {
+	var out []Diagnostic
+	for _, f := range files {
+		if !strings.HasSuffix(f.Rel, ".go") || strings.HasSuffix(f.Rel, "_test.go") {
+			continue
+		}
+		if !bytes.Contains(f.Body, []byte("//go:embed")) || devConstraintRe.Match(f.Body) {
+			continue
+		}
+		dir := path.Dir(f.Rel)
+		for i, line := range strings.Split(string(f.Body), "\n") {
+			patterns, ok := strings.CutPrefix(strings.TrimSpace(line), "//go:embed ")
+			if !ok {
+				continue
+			}
+			for _, pattern := range strings.Fields(patterns) {
+				if !embedsPublic(dir, pattern) {
+					continue
+				}
+				out = append(out, Diagnostic{
+					File: f.Rel, Line: i + 1, Rule: "embed-in-dev", Level: "warning",
+					Message: "client/public is embedded into the dev build too: `howl dev` serves it from disk and never opens the copy, " +
+						"but each save that rebuilds views.wasm archives the whole directory into the build cache and links it into the binary again",
+					Fix: "keep the embed in client/assets.go behind //go:build !howldev, beside a howldev twin that returns the directory, " +
+						"and pass client.Public() to app.Config — howl_scaffold kind=\"assets\" writes both files, or only the twin " +
+						"once an existing client/assets.go has the constraint",
+				})
+				break
+			}
+		}
+	}
+	return out
+}
+
+// devConstraintRe matches a build constraint that mentions the dev tag. Either
+// polarity: a file constrained on howldev at all has made its choice.
+var devConstraintRe = regexp.MustCompile(`(?m)^//go:build .*\bhowldev\b`)
+
+// embedsPublic reports whether a go:embed pattern, in a file in dir, takes in
+// a client/public directory: the directory itself, something inside it, or a
+// parent that contains it.
+func embedsPublic(dir, pattern string) bool {
+	pattern = strings.Trim(pattern, "\"`")
+	pattern = strings.TrimPrefix(pattern, "all:")
+	// A glob only ever narrows within its directory, so the directory is what
+	// decides: public/* and public/*.css are both inside public.
+	if i := strings.IndexAny(pattern, "*?["); i >= 0 {
+		pattern = path.Dir(pattern[:i] + "x")
+	}
+	target := "/" + path.Join(dir, pattern) + "/"
+	const public = "/client/public/"
+	if strings.Contains(target, public) {
+		return true
+	}
+	// A parent: `//go:embed client` from the module root, or `//go:embed .`
+	// from inside client/.
+	return strings.HasSuffix(target, "/client/") && pattern != "" && path.Base(path.Join(dir, pattern)) == "client"
+}
+
 // lintBuild runs what the dev server runs. A convention the generators enforce
 // — an unknown file-name modifier, two endpoints in one file — surfaces here
 // with the generator's own wording rather than being reimplemented.
@@ -1753,6 +1824,10 @@ func lintBuild(root string) []Diagnostic {
 	}{
 		{"generate", "go", []string{"generate", "./..."}},
 		{"build", "go", []string{"build", "./..."}},
+		// What `howl dev` compiles is not what `go build` does: the howldev
+		// twin of the embed file is in no other build, so nothing else would
+		// notice it had stopped compiling until the dev server did.
+		{"dev-build", "go", []string{"build", "-tags", devTag, "./..."}},
 		{"vet", "go", []string{"vet", "./..."}},
 	}
 	for _, step := range steps {

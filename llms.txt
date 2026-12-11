@@ -52,6 +52,7 @@ Components never branch on which one is happening. One switch in `core/app` does
 | `core/cmd/fsjobs` | job tree → `FsJobs()` table (build time) |
 | `core/cmd/fsroutes` | directory tree → generated route table (build time) |
 | `core/cmd/mddocs` | Markdown → templ pages (build time) |
+| `core/cmd/precompress` | Brotli copies of static files, served by `/static/` (build time) |
 | `db` | optional document store: `db.Doc` envelope, filter grammar, `db.Service[T]`. **Not part of `core/`** — nothing in the framework imports it |
 | `db/pg` | Postgres backend: JSONB + promoted generated columns, over `database/sql` |
 | `db/memdb` | the same contract over a map — the test double, and what the conformance suite runs on everywhere |
@@ -77,6 +78,7 @@ myapp/
       blog/index.templ          /blog
       blog/article_id.dyn.templ /blog/{article_id}
       fsroutes_gen.go           GENERATED — never edit
+      fsroutes_wasm_gen.go      GENERATED — the browser's copy of the table
     public/                     app's own static files, served at /static/
     ui/                         shared components (leaf package)
     store/                      domain types + state (leaf, compiles for wasm)
@@ -88,6 +90,43 @@ myapp/
 ```
 
 `client/pages/` is the only special directory. Everything else is ordinary Go packages.
+
+### Static files: `client/assets.go` and its dev twin
+
+`client/public` is embedded by exactly one file, and that file comes as a pair. **Do not
+write `//go:embed client/public` in `main.go`** — `howl check` reports it as `embed-in-dev`.
+`howl_scaffold kind="assets"` writes both:
+
+```go
+// client/assets.go
+//go:build !howldev
+
+package client
+
+//go:embed public
+var publicFS embed.FS
+
+func Public() fs.FS { sub, _ := fs.Sub(publicFS, "public"); return sub }
+```
+
+```go
+// client/assets_dev.go
+//go:build howldev
+
+package client
+
+func Public() fs.FS { return os.DirFS(os.Getenv("HOWL_PUBLIC_DIR")) }
+```
+
+`howl dev` builds with `-tags howldev`; nothing else sets that tag, and `go build` embeds
+as it always did. The dev server serves `/static/` from disk, so the embedded copy was
+compiled into a binary that never opened it — and `client/public` holds `views.wasm`,
+which every page save rewrites, so every save archived and linked the whole directory
+again. Pass `client.Public()` to `app.Config.Public`, and read static files through it
+anywhere else you need one: it is the embedded copy in a release build and the live
+directory under `howl dev`, so the same line works in both.
+
+Do not put anything else behind `howldev`. It exists for this one file.
 
 ---
 
@@ -104,12 +143,21 @@ Build pipeline — **always in this order**:
 ```bash
 go run github.com/mirairoad/howl-go/core/cmd/fsroutes -module example.com/myapp/client/pages
 go tool templ generate
+GOOS=js GOARCH=wasm go build -o client/public/views.wasm ./wasm       # only with .client routes
+go run github.com/mirairoad/howl-go/core/cmd/precompress client/public  # release builds: Brotli copies
 go build .
 ```
 
 `fsroutes` must run before `templ generate`, and both before `go build`. Put them in a
 Makefile; every example in the repo does. `-module` is the *import path* of the page
 directory, not a filesystem path.
+
+`precompress` writes `views.wasm.<hash>.br` beside each static file worth compressing, and
+`/static/` serves it to clients that accept `br` (1.66 MB instead of gzip's 2.27 for the
+example's wasm). It must run **after** the wasm build and **before** `go build`, which
+embeds the copies. A copy is named for the bytes it was made from, so a stale one is never
+served — do not rename them, and do not add `.br` files by hand. They are build output:
+gitignore `*.br`.
 
 ### The dev loop
 
@@ -125,6 +173,14 @@ good binary serving when a build fails, and shows the compiler error as an
 overlay in the page. CSS edits skip the rebuild and swap the stylesheet in place.
 
 There is **no HMR** — Go cannot hot-swap a linked binary. Do not claim otherwise.
+
+`howl dev` builds in **its own Go build cache** (`howl-go/build` in the user cache
+directory, shared by every project), not Go's, and collects it back under `-cache-max`
+(2 GB) by deleting whatever no running dev server's build uses. Go's own cache keeps each
+save's archives for five days — 7.7 MB per save on the example app with its static files
+embedded, 1.25 MB without — which fills disks.
+Do not set `GOCACHE` for it, do not add a `go clean -cache` step to a Makefile to
+compensate, and do not suggest `-cache off` unless asked: that is the old behaviour.
 
 The app needs no dev-mode code: `app.New` reads `HOWL_ADDR`, `HOWL_PUBLIC_DIR`
 (serve /static/ from disk) and `HOWL_DEV` (publish the live endpoint), all set by
@@ -355,7 +411,7 @@ a := app.New(app.Config{
 	Routes:   pages.FsClientRoutes(),   // generated
 	Shell:    pages.App,                // func(title, head string) templ.Component
 	NotFound: pages.NotFound,           // func(path string) templ.Component
-	Public:   public,                   // fs.FS — the app's own /static/ files
+	Public:   client.Public(),          // fs.FS — the app's own /static/ files, from client/assets.go
 	Data:     data,                     // func(ctx, path) ctx — context for every render
 	Addr:     ":9000",
 
@@ -949,8 +1005,13 @@ imports, rejects those packages, and reports direct uses of `os.Getenv`,
 
 ## The wasm renderer
 
-`wasm/main.go` (build tag `//go:build js && wasm`) imports the **same** generated route
-table and exports three functions:
+`wasm/main.go` (build tag `//go:build js && wasm`) calls the same `pages.FsClientRoutes()`
+the server does and exports three functions. In that build the table comes from
+`fsroutes_wasm_gen.go`: **every route, and the markup of the `.client` ones only**. A plain
+route there has `Page`, `Head` and `Layouts` nil (its `Mount`/`Unmount` are kept), because
+the server renders it on every navigation and its components would only be dead weight in
+the binary. So a renderer **must** check `rt.Client` before `rt.Component()` — every example
+does — and one that forgets gets an error from `Component()`, not markup.
 
 ```go
 js.Global().Set("howlRender", js.FuncOf(render))   // (path, renderPayloadJSON) -> html or ""
@@ -977,8 +1038,9 @@ browser's payload and requires both to be identical, and different from an empty
 `test/e2e` then runs the real binary in Chromium and holds `howlRender`'s bytes against the
 server's `X-Partial` response.
 
-Cost: ~8.3 MB raw / 2.27 MB gzipped — `examples/toy_app`, at the
-`gzip.BestCompression` level `core/app/static.go` serves at. For scale, React
+Cost: ~8.3 MB raw / 2.27 MB gzipped / 1.66 MB Brotli — `examples/toy_app`, at the
+`gzip.BestCompression` level `core/app/static.go` serves at and the quality-11 copy
+`core/cmd/precompress` makes at build time. For scale, React
 19's production client runtime is 99.2 kB gzipped and Vue 3.5's is 40.0 kB, both
 before any application code. Lazy-loaded only for routes in `howl.config.wasm`.
 Do not put it on the critical path of a public page.
@@ -1589,17 +1651,10 @@ a.Serve(ln, mux)                       // Listen, minus opening the socket and m
 
 ### `go:embed` cannot reach `..`
 
-Two binaries now need `client/public`, and the embed cannot live in either main. Put it one
-directory above the files, in `client/assets.go`:
-
-```go
-package client
-
-//go:embed public
-var publicFS embed.FS
-
-func Public() fs.FS { sub, _ := fs.Sub(publicFS, "public"); return sub }
-```
+Two binaries now need `client/public`, and the embed cannot live in either main. That is
+one reason it lives one directory above the files, in `client/assets.go` (see *Static
+files* above) — both mains call `client.Public()`. The desktop binary is not built by
+`howl dev`, so it always has the embedded copy.
 
 For the same reason, the `app.Config` itself moves out of `main.go` into a `boot` package
 both mains import. The server main keeps only flags and `a.Listen`.
@@ -1790,7 +1845,7 @@ actually serves.
 
 ## Hard constraints and gotchas
 
-1. **Never edit `fsroutes_gen.go`** or `*_templ.go`. They are generated; edit the source
+1. **Never edit `fsroutes_gen.go`, `fsroutes_wasm_gen.go`** or `*_templ.go`. They are generated; edit the source
    and re-run the pipeline.
 2. **Never `_name` or `[name]`** in the page tree. Go rejects both. Use dot modifiers.
 3. **Pages must not import `core/app`** — cycle risk and it drags `net/http` into wasm.

@@ -8,6 +8,17 @@ on:
     branches: [main]
   pull_request:
 
+# CI runs the Go that go.mod's `go` line names — the floor an application is
+# promised — and does not follow the `toolchain` line above it to a newer one.
+#
+# Not only on principle. setup-go installs the `go` line's version, and its
+# first `go` command, left on auto, downloads the toolchain line's into the
+# module cache. The cache it then tries to restore holds that same toolchain,
+# read-only, from the run that saved it: 12,000 lines of "tar: Cannot open:
+# File exists", and no cache, on every run after the first.
+env:
+  GOTOOLCHAIN: local
+
 jobs:
   go:
     runs-on: ubuntu-latest

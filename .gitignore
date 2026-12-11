@@ -1,6 +1,8 @@
 .cache/
 client/public/views.wasm
 client/public/wasm_exec.js
+# core/cmd/precompress writes these beside the files they compress
+*.br
 dist/
 howl-go
 examples/hello/hello

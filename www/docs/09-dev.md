@@ -68,6 +68,35 @@ The dev server configures the app through three environment variables, which `co
 
 None of them are set unless the dev server sets them, and `Config.PublicDir` / `Config.Addr` do the same thing in code if you would rather be explicit.
 
+## The dev build leaves your static files out
+
+Serving `/static/` from disk makes the embedded copy dead weight: compiled into a binary that never opens it. It was also the most expensive thing in the build. `client/public` holds `views.wasm`, a page save rewrites `views.wasm`, and so every page save compiled the whole directory into an archive and linked it into the binary again.
+
+So the dev server builds with one tag, `-tags howldev`, and the file that embeds `client/public` has a twin:
+
+```go
+// client/assets.go
+//go:build !howldev
+
+//go:embed public
+var publicFS embed.FS
+
+func Public() fs.FS { sub, _ := fs.Sub(publicFS, "public"); return sub }
+```
+
+```go
+// client/assets_dev.go
+//go:build howldev
+
+func Public() fs.FS { return os.DirFS(os.Getenv("HOWL_PUBLIC_DIR")) }
+```
+
+`client.Public()` is the embedded copy in a release build and the live directory under `howl dev`, so code that reads a static file through it — the docs site serves `/llms.txt` that way — works in both without knowing which it is. Nothing but `howl dev` sets the tag; `go build`, `make` and `howl package` embed exactly as before.
+
+`howl_scaffold kind="assets"` writes the pair. An application that still embeds `client/public` anywhere else gets a warning from `howl check`, `embed-in-dev`, on the line that does it. `howl check` also compiles the tree with the tag, since the twin is in no other build and would otherwise rot unnoticed.
+
+Measured on the example app, same dev server, eight page saves each way: **7.68 MB of build cache per save with the embed, 1.25 MB without**, and the dev binary 17.4 MB against 10.7 MB. Rebuild time did not move — 1037 ms and 1018 ms, inside the noise. This is about the disk, not the clock.
+
 ## The client half — one message, two jobs
 
 `app.js` loads the dev client only when the shell publishes a `live` endpoint:
@@ -117,6 +146,30 @@ It is part of the dev client served from `/_howl/alive.js`, so it exists only
 when `howl dev` is in front. A production build has neither the panel nor the
 `/_howl/routes.json` endpoint it reads.
 
+## The build cache is the dev server's own, and it has a ceiling
+
+Go keeps every package it has ever compiled, and trims an entry only after five days unused. Run a few dozen times a day that is nothing. The dev server runs it on every save, and each save leaves behind a new archive of every package downstream of the edit — including the one that `//go:embed`s `client/public`, which holds `views.wasm`, which that same save rewrote.
+
+Measured on the example app before it had the pair above: **7.7 MB per saved page**, 6.7 MB of it that one archive. Nothing reads any of it again and Go holds it for five days, so a few hundred saves a day is tens of gigabytes. An app that embeds its assets from `package main` re-archives all of them on every save of anything. Without the embed it is 1.25 MB a save — slower, and still every save, still for five days.
+
+So `howl dev` does not build in Go's cache. It builds in its own, and collects it:
+
+| | |
+|---|---|
+| where | `howl-go/build` in the user cache directory — `~/Library/Caches` on macOS, `~/.cache` on Linux, `%LocalAppData%` on Windows |
+| shared by | every project and every checkout, so the standard library is compiled once, not once per worktree |
+| ceiling | `-cache-max`, 2 GB by default |
+| when over it | the next rebuild collects: everything no running dev server's build uses is deleted |
+| cost | about 100 ms on that one rebuild, and the sweep itself runs after the browser has reloaded |
+
+The first build into a new cache compiles the standard library for the host and for wasm — about ten seconds, once, and the log says so. After a collection the example app's cache is back to its 280 MB of live packages and the next rebuild takes what every rebuild takes.
+
+Two dev servers on one cache keep each other's packages: each leaves a heartbeat file beside the cache, and whichever collects asks Go what the others need before deleting anything.
+
+`-cache off` builds in Go's own cache and collects nothing, which is what every version before this did. `-cache <dir>` puts the cache somewhere else. Deleting the directory is always safe; the next build fills it again.
+
+**If a disk is already full from an older version**, the space is in Go's cache, not this one: `go clean -cache` frees it at once. Left alone, Go trims those entries itself once they are five days old, the next time any `go` command runs.
+
 ## Flags
 
 ```
@@ -129,6 +182,8 @@ when `howl dev` is in front. A production build has neither the panel nor the
 -pre      shell command to run before generating routes
 -poll     filesystem poll interval (default 300ms)
 -args     arguments passed to the built binary
+-cache    build cache directory, or "off" for Go's own (default: howl-go in the user cache directory)
+-cache-max  size the build cache is collected back under (default "2GB")
 ```
 
 `-module` is derived by finding the nearest `go.mod` above `-dir` and joining the path back down, so an app inside a larger module works without the flag.
@@ -139,12 +194,14 @@ when `howl dev` is in front. A production build has neither the panel nor the
 howl dev -dir www -addr :9001 -pre "go run github.com/mirairoad/howl-go/core/cmd/mddocs"
 ```
 
+What a `-pre` step writes is never the next change. The tree is scanned again the moment the step returns, and the watcher carries on from there — otherwise a step that writes thirteen `.templ` files is thirteen changes, which is a rebuild, which runs the step. A save of your own that lands later in the same build is still seen.
+
 ## Why polling
 
 Changes are detected by walking the tree every 300 ms and comparing modification time and size, not by `fsnotify`.
 
 Walking a few hundred files costs well under a millisecond, and it keeps the module's dependency count where it is. It also sidesteps the thing that makes filesystem events fiddly: most editors save by writing a temporary file and renaming it over the original, which arrives as *delete then create* rather than *write*, and needs special handling per platform. Raise `-poll` if the walk ever shows up in a profile.
 
-Generated files — `*_templ.go`, `fsroutes_gen.go`, `docs_gen.go`, `*.wasm` — are excluded from the watch. Without that, generating the route table changes a file, which triggers a rebuild, which generates the route table.
+Generated files — `*_templ.go`, `fsroutes_gen.go`, `fsroutes_wasm_gen.go`, `docs_gen.go`, `*.wasm` — are excluded from the watch. Without that, generating the route table changes a file, which triggers a rebuild, which generates the route table.
 
 A save that touches several files produces one rebuild: the watcher keeps re-scanning until the tree stops moving before it starts.

@@ -1883,6 +1883,329 @@ render of one paragraph, 1% of `BenchmarkPageComplex` (22.0 → 22.3 µs) and
 under 1% of the 90 µs loopback request. Worth knowing where it is; not worth
 an `Enabled()` branch in every call site yet.
 
+## The dev server that filled a disk
+
+A machine stopped working because its disk was full, and the space was in Go's
+build cache. Nothing in howl-go writes there. `howl dev` just runs `go build`,
+twice, on every save.
+
+Go's cache keeps every archive it has produced and trims one only after five
+days unused. Measured on `examples/toy_app` with a cache of its own: 282 MB
+after the first build, then **+7.7 MB for every saved page**, exactly, six saves
+running. 6.7 MB of each was one file — the archive of the package that
+`//go:embed`s `client/public`. That directory holds `views.wasm`; the save
+rebuilt `views.wasm`; so the package's inputs changed and Go archived all of
+`client/public` again, every time, to serve from a binary that in dev reads
+static files off the disk and never opens the embedded copy. The other megabyte
+is the page, the route table and `main`, twice over for two architectures.
+
+An application that embeds `client/public` from `package main` has it worse,
+because `main` is downstream of everything: there it is every save of any file,
+not only the ones that reach the browser, and one such app here carries 15 MB
+of assets. A few hundred saves a day, five days of them retained, on however
+many projects — the arithmetic reaches a laptop's free space without help.
+
+### What was not done
+
+**`go clean -cache` on a timer, or on exit.** It is the user's cache, with every
+other Go project on the machine in it, and the next build of each would start
+from nothing.
+
+**Trimming Go's cache harder than Go does.** Same objection, slower.
+
+**A cache in each project's `.howl/`.** Honest and easy to delete, but the
+standard library compiled for the host and for wasm is 280 MB of it, and a
+checkout per branch is an ordinary way to work. Ten worktrees would be 2.8 GB
+of the same archives, and ten ten-second first builds.
+
+**Only dropping the embed from the dev build.** It removes most of the growth
+and none of the mechanism: the page's own archives still accumulate for five
+days, and it only works in applications that adopt it. It was done as well —
+below — but it could not be the fix.
+
+### One cache, owned, with a ceiling
+
+`howl dev` now sets `GOCACHE` for every command it runs to a cache of its own,
+one per machine, and collects it when it passes `-cache-max` (2 GB).
+
+Collecting means knowing what is live, and Go's cache has no index to ask. It
+has something better. Go refreshes an entry's mtime whenever a build uses it,
+unless the mtime is already under an hour old — that is how its own trim knows
+what five days unused means. So the collector ages every entry by two hours,
+lets the next rebuild run, and deletes whatever is still old afterwards. A mark
+and sweep where the mark is Go's. The collector never reads an entry and knows
+nothing about the format except the `-a` and `-d` suffixes Go's trim goes by.
+
+The rebuild alone is not proof enough. Go skips a target that is already up to
+date without consulting its dependencies, so a server-only edit leaves
+`views.wasm` alone and the entire wasm standard library unproven. The sweep
+therefore asks outright — `go list -export -deps`, for the host and for wasm —
+which must look up every archive to report where it is. 0.4 s, after the
+browser has already reloaded.
+
+Measured, real dev server, limit set to 300 MB to make it happen: the cache
+climbed 289 → 328 MB over six saves, the seventh collected it to 278, and the
+rebuilds either side took 1075 ms and 976 ms against a usual 980. A rebuild of
+the unchanged tree straight after a sweep added zero bytes.
+
+### Three things the first version got wrong
+
+**Two dev servers deleted each other's packages.** From one server's side the
+other's archives are garbage. Each now writes a heartbeat file beside the cache
+and the collector runs `go list` in every live session's root, not only its
+own. A heartbeat rather than a pid: a pid cannot be checked portably, and a file
+left by a crash has to stop counting by itself.
+
+**Then two collected at once.** With both over the limit, the second server's
+mark landed between the first one's proof and its sweep, re-aged what had just
+been proven, and the first was about to delete everything live. It did not,
+because of the check below, but it stood down for good — a false alarm. A
+collection is now one build long and behind a lock file; a failed build abandons
+its collection rather than hold that lock until someone fixes a syntax error.
+
+**The assumption is Go's, not ours.** If a release stops refreshing mtimes,
+every entry looks unused and each sweep empties the cache. So before deleting
+anything the sweep checks the files `go list` just named: if one still carries
+the aged time, the mtimes mean nothing and nothing is deleted. Three of those in
+a row and the collector stops, leaving the cache to Go's five-day trim — which
+is where things stood before, and no worse. `TestCollectAgainstTheRealToolchain`
+builds a real module to catch the same thing in CI rather than on a laptop.
+
+### The loop that was found on the way
+
+Testing two servers meant running the docs site beside the example, and the
+docs site rebuilt 55 times in 45 seconds from one edit and did not stop. Its
+`-pre` step writes thirteen `.templ` files; the watcher saw thirteen changes;
+the rebuild ran the step. Every generated file the watcher ignores is ignored
+by name, and a `-pre` step can write any name it likes.
+
+The tree is now scanned again when `-pre` returns and the watcher resumes from
+that scan. Anything the step wrote is input to the build that ran it. So is a
+save that lands while it runs, because every later step reads the tree after
+the scan — and a save after that is still a change, which a blanket "ignore
+whatever moved during the build" would have swallowed.
+
+### The embed leaves the dev build
+
+The ceiling bounds the damage; it does not explain why a one-line edit to a page
+wrote 6.7 MB. The dev server serves `/static/` from `HOWL_PUBLIC_DIR`. The copy
+of `client/public` that `//go:embed` compiles into the binary is never opened
+there, and it was the most expensive thing in the build.
+
+It is gone from the dev build, by the only means Go has for leaving a file out:
+a build tag. `howl dev` builds with `-tags howldev`. The embed lives in
+`client/assets.go` behind `//go:build !howldev`, and `client/assets_dev.go` is
+its twin:
+
+```go
+func Public() fs.FS { return os.DirFS(os.Getenv("HOWL_PUBLIC_DIR")) }
+```
+
+Same dev server, same app, eight page saves each way:
+
+| | embedded | the pair |
+|---|---|---|
+| build cache per save | 7.68 MB | 1.25 MB |
+| the dev binary | 17.4 MB | 10.7 MB |
+| rebuild, median | 1037 ms | 1018 ms |
+
+A sixth of the disk. The link was expected to get faster and did not, not
+measurably: copying 6.7 MB into a binary is not what a rebuild spends its
+second on.
+
+**A convention, not a trick.** `go build -overlay` could have stripped the
+directive from whatever file an application happened to put it in, with nobody
+adopting anything. It would also have left the variable an empty `embed.FS` in
+dev and nowhere else, which is the kind of difference this framework exists to
+not have: converting the docs site turned one up immediately, a handler serving
+`/llms.txt` straight out of the embedded FS, which under an overlay would have
+been a 404 in development only. With the twin, `client.Public()` is the
+embedded copy in a release and the live directory under the dev server, and
+that handler did not need to know. So the framework says where the embed goes —
+it already did, for the desktop shell, which is why the file is called
+`client/assets.go` — and the scaffold writes both halves, because the half
+nobody would write unprompted is a second file behind a tag only one command
+sets.
+
+**`howl check` reports the ones that have not moved.** `embed-in-dev`, a
+warning on the directive's own line: an application is correct either way, and
+only its disk pays. The three in this repository moved; two of them embedded
+from `main.go`.
+
+**The tag has to be everywhere the dev build is.** Three places, and each was a
+bug first or would have been:
+
+- `-tags` on the command line replaces the one in `GOFLAGS`; it does not add to
+  it. An application built with a tag of its own would have lost it under the
+  dev server only. `devTags` merges them, and its test caught the first
+  version dropping the single-dash spelling.
+- The cache collector proves what is live with `go list`. Without the tag it
+  proves the archives of a build nobody runs, and sweeps the ones in use.
+- The twin is in no other build, so nothing notices when it stops compiling.
+  `howl check` now builds the tree a second time with the tag.
+## Go 1.27, and what the `go` line is for
+
+`go.mod` said `go 1.25.0`. That line is a floor, not a pin: a machine with Go
+1.27 installed already built everything here with 1.27, and the payload figures
+in the README (8.3 MB raw, 2.27 MB gzipped) were measured that way. But a
+machine with an older Go downloads exactly the floor, and CI reads its version
+from the same line — so the tests ran on 1.25.0, and so did every build on a
+laptop that had not been upgraded. The floor was the version in use wherever
+nobody had chosen one.
+
+It is now `go 1.27.0` with `toolchain go1.27.4`, in all eight modules. An
+application that upgrades howl-go has its own floor raised with it, and the
+toolchain fetched if it is missing; the one place that does not happen by
+itself is an environment with `GOTOOLCHAIN=local` — the official Docker images
+set it — where the image has to be 1.27.
+
+What it buys, `core/app`'s benchmarks, 1.25.0 against 1.27.4, six interleaved
+runs on an M1 Pro:
+
+| | 1.25.0 | 1.27.4 | |
+|---|---|---|---|
+| `PageSimple` | 1.27 µs | 1.13 µs | −10.8% |
+| `RouteTable/routes=128` | 2.74 µs | 2.44 µs | −11.0% |
+| `Context` | 1.55 µs | 1.39 µs | −10.2% |
+| `Static` | 1.46 µs | 1.36 µs | −7.3% |
+| `PageComplex` | 15.4 µs | 15.2 µs | −1.4% |
+| `MiddlewareChain/compress` | 81.7 µs | 50.4 µs | **−38.3%** |
+| `Loopback/simple` | 58.7 µs | 58.9 µs | no difference |
+| geomean, all nineteen | | | −8.1% |
+
+Allocations per operation are identical everywhere except the loopback pair,
+which gained two. The compress figure is `compress/flate`, which the 1.27
+notes say got faster and which is most of what that middleware does. The ten
+percent on small requests was not broken down further; the notes credit a new
+collector in 1.26 and size-specialised allocation in 1.27. A real request over
+a socket is dominated by the socket, and does not move.
+
+What it costs is in the browser, and it is not small:
+
+| `views.wasm`, toy_app | raw | gzipped |
+|---|---|---|
+| Go 1.25.0 | 6.68 MB | 1.83 MB |
+| Go 1.26.11 | 7.33 MB | 1.98 MB |
+| Go 1.27.4 | 8.34 MB | 2.25 MB |
+| Go 1.27.4, `GOEXPERIMENT=nojsonv2` | 7.40 MB | 2.00 MB |
+
+A quarter of a megabyte of that is `encoding/json` being backed by its v2
+implementation as of 1.27. The opt-out works today and is announced as
+temporary, so it is not set anywhere: a build flag that will stop existing is
+not a way to hold a number. The server binary grew from 19.1 to 20.4 MB.
+Builds are not faster — a cold build 4.8 s then and 4.9 s now, a one-page
+rebuild 97 ms then and 105 ms now.
+
+One behaviour changed underneath, and it arrives with the toolchain whatever
+the `go` line says: since 1.26 `ServeMux` redirects `/static` to `/static/`
+with a 307, where it used to send a 301. `RedirectTrailingSlash` is the
+framework's own redirect and still answers 301. Go 1.27 also requires macOS 13.
+## Brotli, without a compression library in the server
+
+The wasm binary went out gzipped: 2.27 MB of an 8.34 MB file. The same bytes
+through Brotli at quality 11 are 1.66 MB — 27% less to download, for every
+visitor to a `.client` route, from a format every browser has accepted for
+years. It was not being used because of two facts that looked like one
+obstacle.
+
+Go's standard library has no Brotli encoder, and the framework's `go.mod` has
+one dependency on purpose. And quality 11 takes 16.5 seconds on that file in
+pure Go, where gzip takes 0.6 — so even with an encoder, the place gzip is made,
+at startup, is the wrong place.
+
+Both point the same way: make it at build time. `core/cmd/precompress` writes a
+copy beside each static file worth one, and the static handler serves it when
+asked for `br`. The library is a dependency of the tool, as goldmark is of
+`mddocs`; the server imports nothing new and does no work it was not doing.
+
+| `views.wasm`, 8.34 MB | size | time |
+|---|---|---|
+| gzip, best (what was served) | 2.27 MB | 0.6 s |
+| Brotli quality 9 | 1.88 MB | 0.8 s |
+| Brotli quality 10 | 1.69 MB | 10.0 s |
+| Brotli quality 11 | 1.66 MB | 16.5 s |
+
+Eleven is the default because the step runs once per changed file and the
+result is downloaded by everybody; `-quality` is there for a build that would
+rather have the fifteen seconds. A 16 MB window, so the second half of the
+binary could refer back to the first, was tried and bought nothing: 1.657 MB
+against 1.656.
+
+**The copy is trusted because of its name.** The server cannot decode Brotli, so
+it cannot check a copy against its source — and the obvious layout,
+`views.wasm.br` beside `views.wasm`, turns a skipped build step into yesterday's
+binary served to every browser, with a fresh ETag on it. So the copy is
+`views.wasm.9f8c2a1b3c4d5e6f.br`: sixteen hex characters of the SHA-256 of the
+bytes it was made from, which is the hash the handler already takes for the
+ETag. The handler looks for that one name. A stale copy is not wrong, it is
+simply never found, and the response falls back to gzip; the next run of the
+tool deletes it. The contract between the two is a file name and nothing else,
+across two packages and a build step, so `TestTheHandlerServesWhatTheToolWrote`
+runs the real tool and the real handler and decodes what comes out.
+
+**Two things in the handler changed on the way.** `Vary: Accept-Encoding` was
+sent only on the gzipped response; the uncompressed one is as much a
+representation as the others and is the one a shared cache would otherwise hand
+to everybody, so it carries it too. And `Accept-Encoding: gzip;q=0.8` was read
+as a refusal, because the check looked for the text `q=0`: only zero refuses.
+
+Browsers ask for `br` only over HTTPS. A plain-HTTP origin that is not
+`localhost` still gets gzip, as does `howl dev`, which never looks.
+## The browser's table
+
+`.client` gated rendering and never bundling. The wasm build imported the one
+generated table, the table named every page, and a linker cannot drop what a
+table names — so `views.wasm` carried the markup of every route in the
+application, including the ones it would never be asked to draw. The open
+question said so, and declined to act: one binary is what makes a client route
+instant once loaded, and splitting it is a download per route group.
+
+Those were two different things. Splitting the `.client` routes between
+binaries is a trade. Leaving out the routes that are not `.client` is not: the
+browser asks the server for those on every navigation, the renderer returns
+`""` for them before it looks at anything else, and their `Page` was linked and
+never called.
+
+An application of 44 routes made the case. None of them `.client`; two with a
+`Mount`, for a store. It shipped 15.17 MB of wasm, 3.43 MB gzipped, to run two
+lifecycle hooks — 4.4 MB of that code was its own pages and the components
+under them. "Revisit if the binary outgrows the routes that need it" had
+happened without anyone revisiting.
+
+`fsroutes` now writes two files. `fsroutes_gen.go` is the table as it was,
+constrained to every build but the browser's. `fsroutes_wasm_gen.go` is the
+browser's: the same routes in the same order with the same metadata, and
+`Page`, `Head` and `Layouts` only where `Client` is true.
+
+| `views.wasm` | before | after |
+|---|---|---|
+| that application, 44 routes, none `.client` | 15.17 MB, 3.43 MB gzipped | 8.89 MB, 2.36 MB gzipped |
+| `examples/toy_app`, 9 routes, 3 `.client` | 8.34 MB, 2.25 MB gzipped | 8.22 MB, 2.22 MB gzipped |
+
+The example barely moves because its plain pages are small and it has few of
+them, which is why this was easy to leave alone for so long.
+
+**The routes all stay.** Only their markup goes. The client lists them, a layout
+draws its tab bar from `router.Children`, and `Lookup` has to find a route to
+know the server should be asked; a table without the plain routes would have
+broken all three, and broken them only in the browser.
+
+**A `Mount` keeps its hook and loses its page.** A route with a lifecycle hook
+and no `.client` is rendered by the server like any other plain route. Its
+`Mount` repaints with components it imports for itself — `ui.ItemList`, not its
+own `Page` — so the hook stays in the table and the page does not.
+
+**`Component()` on a route with no markup is an error, not a nil call.** The
+contract was always that a renderer checks `rt.Client` first; every renderer in
+this repository does. One that does not used to render a plain route locally,
+from whatever payload it had been handed. Now it would call a nil `Page`,
+and a panic inside a `js.FuncOf` callback ends the wasm instance and every
+`Mount` running in it. So `Component()` returns a component whose `Render`
+fails with the route's name instead.
+
+Nothing for an application to adopt: the next run of the generator writes both
+files, and `howl dev` runs it on every save.
+
 ## Jobs: hound, ported
 
 `core/jobs` is hound — the TypeScript job queue this framework's author already
@@ -2200,14 +2523,14 @@ queue (8, 15, 22 and 43 for one, two, three and six queues), a queue's list is
 
 ## 17. Open questions
 
+
 - **TinyGo** — would it bring 1.71 MB gzipped down to the 200–800 KB range, and
   does templ's generated code survive its reflection limits?
-- **Per-route wasm tables.** `.client` gates *rendering*, not *bundling*: every
-  page's components link into `views.wasm` because the one table references them
-  all. A wasm-only table containing just the `.client` routes would let the
-  linker drop the rest. Currently a deliberate no: one binary is what makes any
-  client route instant once loaded, and splitting it trades that for a download
-  per route group. Revisit if the binary outgrows the routes that need it.
+- **Splitting `views.wasm` by route group.** Every `.client` route is in the one
+  binary, which is what makes any of them instant once it has loaded; a binary
+  per group would trade that for a download per group. Still a deliberate no.
+  (The other half of what used to be this question — the routes the browser
+  never renders at all — is answered above, in *The browser's table*.)
 (Answered since: the typed endpoint layer, which was an open question here until
 `core/api` and `core/cmd/fsapis` shipped it — method, roles, validated
 query/body/responses, OpenAPI built from the registered table, and a generated
