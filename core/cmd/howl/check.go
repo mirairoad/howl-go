@@ -102,6 +102,7 @@ func runCheck(root string, build bool) checkResult {
 	out = append(out, lintPerformance(root, files)...)
 	out = append(out, lintShell(root, files)...)
 	out = append(out, lintEndpoints(root, files)...)
+	out = append(out, lintJobs(root, files)...)
 	out = append(out, lintCollections(root, files)...)
 	out = append(out, lintGenerated(root, files)...)
 	out = append(out, lintEmbed(root, files)...)
@@ -1632,6 +1633,64 @@ func lintEndpoints(root string, files []sourceFile) []Diagnostic {
 	return out
 }
 
+// The job rules are fsjobs's, said before the build rather than by it: the
+// generator refuses all three, but only when somebody runs it.
+func lintJobs(root string, files []sourceFile) []Diagnostic {
+	var out []Diagnostic
+	events := map[string]string{} // Spec.Name -> the file that defined it first
+
+	for _, f := range files {
+		base := filepath.Base(f.Rel)
+		if !strings.HasSuffix(base, ".job.go") {
+			continue
+		}
+		if stem := strings.TrimSuffix(base, ".job.go"); strings.Contains(stem, ".") {
+			out = append(out, Diagnostic{
+				File: f.Rel, Rule: "job-file-modifier", Level: "error",
+				Message: "a job file is name.job.go; there are no file-name modifiers, so this dot means nothing and fsjobs refuses it",
+				Fix:     "rename it — the queue, the schedule and the retries are fields of the jobs.Spec",
+			})
+		}
+		// Comments blanked: a job file's doc comment is where an example of
+		// another job lives.
+		code := codeOnly(f.Body)
+		defines := jobDefineRe.FindAllIndex(code, -1)
+		if len(defines) > 1 {
+			out = append(out, Diagnostic{
+				File: f.Rel, Rule: "one-job-per-file", Level: "error",
+				Message: fmt.Sprintf("%d jobs.Define calls in one file; the tree is the list of what the worker does, one file each", len(defines)),
+				Fix:     "split the extra jobs into their own *.job.go files",
+			})
+		}
+		if len(defines) != 1 {
+			continue
+		}
+		// From the source, not from code: codeOnly blanks string literals as
+		// well as comments, at the same offsets, and the name is a string.
+		m := jobNameRe.FindSubmatch(f.Body[defines[0][1]:])
+		if m == nil {
+			continue // a Name that is a constant; Register still checks it
+		}
+		name := string(m[1])
+		if first, dup := events[name]; dup {
+			out = append(out, Diagnostic{
+				File: f.Rel, Rule: "duplicate-job-event", Level: "error",
+				Message: fmt.Sprintf("event %q is already defined in %s; an event has one handler", name, first),
+				Fix:     "rename one of them — two workers' worth of work under one name is two jobs",
+			})
+			continue
+		}
+		events[name] = f.Rel
+	}
+	return out
+}
+
+// The shapes fsjobs looks for, kept here so `check` needs no build step.
+var (
+	jobDefineRe = regexp.MustCompile(`(?m)^var\s+[A-Z]\w*\s*=\s*jobs\.Define\(`)
+	jobNameRe   = regexp.MustCompile(`(?m)^\s*Name:\s*"([^"]*)"`)
+)
+
 // A response struct without json tags ships Go field names on the wire, which
 // makes the API shape an accident of refactoring.
 func lintJSONTags(f sourceFile) []Diagnostic {
@@ -1678,7 +1737,7 @@ func lintGenerated(root string, files []sourceFile) []Diagnostic {
 		out = append(out, Diagnostic{
 			File: f.Rel, Rule: "edited-generated", Level: "warning",
 			Message: "this looks like a generated file but has no \"Code generated\" header; edits here are overwritten on the next build",
-			Fix:     "edit the .templ or *.api.go source and re-run the generators",
+			Fix:     "edit the .templ, *.api.go or *.job.go source and re-run the generators",
 		})
 	}
 	return out

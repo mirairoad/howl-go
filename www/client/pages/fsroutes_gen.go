@@ -14,12 +14,13 @@ import (
 	p4 "github.com/mirairoad/howl-go/www/client/pages/docs/frontend"
 	p5 "github.com/mirairoad/howl-go/www/client/pages/docs/getting-started"
 	p6 "github.com/mirairoad/howl-go/www/client/pages/docs/http"
-	p7 "github.com/mirairoad/howl-go/www/client/pages/docs/lifecycle"
-	p8 "github.com/mirairoad/howl-go/www/client/pages/docs/navigation"
-	p9 "github.com/mirairoad/howl-go/www/client/pages/docs/observability"
-	p10 "github.com/mirairoad/howl-go/www/client/pages/docs/reactivity"
-	p11 "github.com/mirairoad/howl-go/www/client/pages/docs/rendering"
-	p12 "github.com/mirairoad/howl-go/www/client/pages/docs/routing"
+	p7 "github.com/mirairoad/howl-go/www/client/pages/docs/jobs"
+	p8 "github.com/mirairoad/howl-go/www/client/pages/docs/lifecycle"
+	p9 "github.com/mirairoad/howl-go/www/client/pages/docs/navigation"
+	p10 "github.com/mirairoad/howl-go/www/client/pages/docs/observability"
+	p11 "github.com/mirairoad/howl-go/www/client/pages/docs/reactivity"
+	p12 "github.com/mirairoad/howl-go/www/client/pages/docs/rendering"
+	p13 "github.com/mirairoad/howl-go/www/client/pages/docs/routing"
 )
 
 // FsClientRoutes is the route table derived from the page tree.
@@ -33,11 +34,12 @@ func FsClientRoutes() []router.Route {
 		{Pattern: "/docs/frontend", Label: "Frontend", Page: p4.Page, Head: p4.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},
 		{Pattern: "/docs/getting-started", Label: "Getting-started", Page: p5.Page, Head: p5.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},
 		{Pattern: "/docs/http", Label: "Http", Page: p6.Page, Head: p6.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},
-		{Pattern: "/docs/lifecycle", Label: "Lifecycle", Page: p7.Page, Head: p7.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},
-		{Pattern: "/docs/navigation", Label: "Navigation", Page: p8.Page, Head: p8.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},
-		{Pattern: "/docs/observability", Label: "Observability", Page: p9.Page, Head: p9.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},
-		{Pattern: "/docs/reactivity", Label: "Reactivity", Page: p10.Page, Head: p10.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},
-		{Pattern: "/docs/rendering", Label: "Rendering", Page: p11.Page, Head: p11.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},
-		{Pattern: "/docs/routing", Label: "Routing", Page: p12.Page, Head: p12.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},
+		{Pattern: "/docs/jobs", Label: "Jobs", Page: p7.Page, Head: p7.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},
+		{Pattern: "/docs/lifecycle", Label: "Lifecycle", Page: p8.Page, Head: p8.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},
+		{Pattern: "/docs/navigation", Label: "Navigation", Page: p9.Page, Head: p9.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},
+		{Pattern: "/docs/observability", Label: "Observability", Page: p10.Page, Head: p10.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},
+		{Pattern: "/docs/reactivity", Label: "Reactivity", Page: p11.Page, Head: p11.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},
+		{Pattern: "/docs/rendering", Label: "Rendering", Page: p12.Page, Head: p12.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},
+		{Pattern: "/docs/routing", Label: "Routing", Page: p13.Page, Head: p13.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},
 	}
 }

@@ -23,6 +23,7 @@ func FsClientRoutes() []router.Route {
 		{Pattern: "/docs/frontend", Label: "Frontend", Page: nil, Head: nil, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},
 		{Pattern: "/docs/getting-started", Label: "Getting-started", Page: nil, Head: nil, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},
 		{Pattern: "/docs/http", Label: "Http", Page: nil, Head: nil, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},
+		{Pattern: "/docs/jobs", Label: "Jobs", Page: nil, Head: nil, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},
 		{Pattern: "/docs/lifecycle", Label: "Lifecycle", Page: nil, Head: nil, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},
 		{Pattern: "/docs/navigation", Label: "Navigation", Page: nil, Head: nil, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},
 		{Pattern: "/docs/observability", Label: "Observability", Page: nil, Head: nil, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},

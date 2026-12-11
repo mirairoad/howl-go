@@ -11,6 +11,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -32,6 +33,9 @@ type metrics struct {
 	storage metric.Float64Histogram
 	cache   metric.Int64Counter
 	limited metric.Int64Counter
+	job     metric.Float64Histogram
+	jobWait metric.Float64Histogram
+	jobErrs metric.Int64Counter
 }
 
 func newTracer(t trace.Tracer, meter metric.Meter) (*tracer, error) {
@@ -70,7 +74,40 @@ func newTracer(t trace.Tracer, meter metric.Meter) (*tracer, error) {
 		metric.WithDescription("Requests refused by a rate limit.")); err != nil {
 		return nil, fmt.Errorf("otel: %w", err)
 	}
+	if m.job, err = meter.Float64Histogram("howl.job.duration", seconds,
+		metric.WithDescription("Time in a background job's handler and middleware, by job, queue and how it ended.")); err != nil {
+		return nil, fmt.Errorf("otel: %w", err)
+	}
+	// The queue's own latency: a job due at noon that a worker took at 12:00:07
+	// waited seven seconds. It climbs before the queue's length does, because a
+	// queue can be short and still be behind.
+	if m.jobWait, err = meter.Float64Histogram("howl.job.wait", seconds,
+		metric.WithDescription("Time a job was due before a worker started it, by queue.")); err != nil {
+		return nil, fmt.Errorf("otel: %w", err)
+	}
+	if m.jobErrs, err = meter.Int64Counter("howl.job.errors",
+		metric.WithDescription("Job attempts that failed, by job, queue and whether it will be retried.")); err != nil {
+		return nil, fmt.Errorf("otel: %w", err)
+	}
 	return &tracer{t: t, m: m}, nil
+}
+
+// traceContext is the W3C header format, used here with no header: the
+// traceparent is stored on a job's record and read back by whichever worker
+// runs it.
+var traceContext = propagation.TraceContext{}
+
+// Inject implements observe.Carrier.
+func (x *tracer) Inject(ctx context.Context) string {
+	carrier := propagation.MapCarrier{}
+	traceContext.Inject(ctx, carrier)
+	return carrier.Get("traceparent")
+}
+
+// Extract implements observe.Carrier. What it returns has the carried span as
+// a remote parent, so the next Start joins that trace instead of opening one.
+func (x *tracer) Extract(ctx context.Context, carried string) context.Context {
+	return traceContext.Extract(ctx, propagation.MapCarrier{"traceparent": carried})
 }
 
 func (x *tracer) Start(ctx context.Context, name string) (context.Context, observe.Span) {
@@ -91,6 +128,7 @@ type span struct {
 	start    time.Time
 	attrs    map[string]string // the attributes a metric is labelled by
 	counts   map[string]int64  // the counts a metric is incremented by
+	wait     *float64          // howl.job.wait, seconds; nil when the span did not say
 	borrowed bool
 }
 
@@ -100,6 +138,9 @@ type span struct {
 var labelled = map[string]bool{
 	observe.Kind: true, "howl.route": true, "howl.mode": true, "howl.endpoint": true, "howl.api.stage": true,
 	"db.system.name": true, "db.collection.name": true, "db.operation.name": true,
+	// A job's name and queue are what was registered, so both are bounded.
+	// Its id is not, and stays on the span.
+	"howl.job": true, "howl.job.queue": true, "howl.job.outcome": true,
 }
 
 // Counts the framework reports as attributes rather than as events, because
@@ -122,6 +163,11 @@ func (x *span) Set(key string, v any) {
 				x.counts = map[string]int64{}
 			}
 			x.counts[key] = n
+		}
+	}
+	if key == "howl.job.wait" {
+		if seconds, ok := v.(float64); ok {
+			x.wait = &seconds
 		}
 	}
 	if key == "http.route" {
@@ -195,6 +241,16 @@ func (x *span) record(seconds float64, err error) {
 		x.m.db.Record(x.ctx, seconds, label("db.system.name", "db.collection.name", "db.operation.name"))
 	case "db.storage":
 		x.m.storage.Record(x.ctx, seconds, label("db.system.name", "db.collection.name", "db.operation.name"))
+	case "job":
+		x.m.job.Record(x.ctx, seconds, label("howl.job", "howl.job.queue", "howl.job.outcome"))
+		if x.wait != nil {
+			x.m.jobWait.Record(x.ctx, *x.wait, label("howl.job.queue"))
+		}
+		if err != nil {
+			// howl.job.outcome is "retry" or "failed" here: the second is a
+			// job that is not coming back, and the one to alert on.
+			x.m.jobErrs.Add(x.ctx, 1, label("howl.job", "howl.job.queue", "howl.job.outcome"))
+		}
 	}
 }
 

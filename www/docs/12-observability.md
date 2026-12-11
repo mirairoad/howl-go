@@ -176,6 +176,8 @@ Every navigation also dispatches `howl:navigated` on the document with `{path, m
 | `db.client.operation.duration` | `db.system.name`, `db.collection.name`, `db.operation.name` |
 | `howl.db.storage.duration` | the same three — the backend's share of the operation above |
 | `howl.cache` | `howl.kind` (`http` or `db`), `result` (`hit` or `miss`), `db.collection.name` |
+| `howl.job.duration`, `howl.job.errors` | `howl.job`, `howl.job.queue`, `howl.job.outcome` |
+| `howl.job.wait` | `howl.job.queue` — seconds a job waited past its due time |
 | `howl.ratelimit.refused` | — |
 
 Two cache outcomes have no operation to hang them on, and come from each service's own counters instead:
@@ -185,6 +187,8 @@ otel.WatchCache(users, orders, invoices)
 ```
 
 `howl.db.cache.bypassed` counts reads that could not consult the cache at all, because the shared version was unreadable — a broken `Versioner`, which otherwise looks exactly like a cache that is merely cold. `howl.db.cache.too_large` counts results returned but never stored, being over `Cache.MaxEntryBytes` — the unbounded `Find` that will never be cached however often it is asked for. Both are observable counters read at collection time, so they cost nothing per operation.
+
+A job that has not run has no span, so a queue's depth is the same kind of thing: `otel.WatchJobs(h)` adds `howl.job.queue.length` and `howl.job.queue.processing`, read at collection time for two commands per queue. What a job's span carries, and how it joins the trace of the request that emitted it, is in [Background jobs](/docs/jobs).
 
 Durations are in seconds. The metrics are derived from the spans at `End`: a span the framework opened says what it is in `howl.kind`, and the tracer turns its duration into the histogram for that kind. One set of hooks, and a trace and a metric cannot disagree about what happened. Labels are the handful of bounded attributes above — an id or a byte count goes on the span only, because a label with unbounded values is how a metrics backend runs out of memory.
 

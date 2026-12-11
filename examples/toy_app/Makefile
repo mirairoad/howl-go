@@ -1,16 +1,20 @@
-.PHONY: all routes wasm compress run slow static desktop run-desktop clean
+.PHONY: all routes jobs wasm compress run slow static desktop run-desktop clean
 
 MODULE  := github.com/mirairoad/howl-go/examples/toy_app
 BIN     := toy_app
 DESKTOP := toy_desktop
 
-all: routes wasm compress
+all: routes jobs wasm compress
 	go build -o $(BIN) .
 
 # Crawl client/pages and regenerate the route table.
 routes:
 	go run github.com/mirairoad/howl-go/core/cmd/fsroutes -module $(MODULE)/client/pages
 	go tool templ generate
+
+# Crawl server/jobs and regenerate the job table.
+jobs:
+	go run github.com/mirairoad/howl-go/core/cmd/fsjobs -dir server/jobs -module $(MODULE)/server/jobs
 
 wasm: routes
 	GOOS=js GOARCH=wasm go build -o client/public/views.wasm ./wasm
