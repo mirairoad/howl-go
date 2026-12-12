@@ -13,7 +13,7 @@ import (
 )
 
 // dashboardServer mounts a dashboard the way an application does: under a
-// prefix, behind StripPrefix.
+// path of its choosing, with Mount.
 func dashboardServer(t *testing.T, h *Hound, mod ...func(*DashboardOptions)) string {
 	t.Helper()
 	o := DashboardOptions{Hound: h, Guard: Open, Title: "tests"}
@@ -21,10 +21,115 @@ func dashboardServer(t *testing.T, h *Hound, mod ...func(*DashboardOptions)) str
 		m(&o)
 	}
 	mux := http.NewServeMux()
-	mux.Handle("/admin/jobs/", http.StripPrefix("/admin/jobs", Dashboard(o)))
+	Mount(mux, "/admin/jobs", Dashboard(o))
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return srv.URL + "/admin/jobs"
+}
+
+// The prefix is the application's, and the page finds its own files from
+// wherever it was put — including the two ways a request can reach it without
+// the slash every relative URL depends on.
+func TestDashboardMountsAnywhere(t *testing.T) {
+	h, _ := newTestHound(t)
+	d := Dashboard(DashboardOptions{Hound: h, Guard: Open})
+	noFollow := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+	for _, prefix := range []string{"", "/q", "/ops/internal/queue"} {
+		mux := http.NewServeMux()
+		if prefix == "" {
+			mux.Handle("/", d)
+		} else {
+			// Both patterns: with only the subtree one ServeMux redirects
+			// the bare prefix itself and the dashboard never sees it.
+			mux.Handle(prefix, http.StripPrefix(prefix, d))
+			mux.Handle(prefix+"/", http.StripPrefix(prefix, d))
+		}
+		srv := httptest.NewServer(mux)
+		for _, p := range []string{"/", "/dashboard.css", "/dashboard.js", "/api/overview"} {
+			if res := gwDo(t, http.MethodGet, srv.URL+prefix+p, nil); res.status != http.StatusOK {
+				t.Errorf("mounted at %q: GET %s is %d", prefix, prefix+p, res.status)
+			}
+		}
+		if prefix != "" {
+			res, err := noFollow.Get(srv.URL + prefix + "?tab=failed")
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			if got, want := res.Header.Get("Location"), prefix+"/?tab=failed"; res.StatusCode != http.StatusTemporaryRedirect || got != want {
+				t.Errorf("mounted at %q: the bare prefix should redirect to %s, got %d %q", prefix, want, res.StatusCode, got)
+			}
+		}
+		srv.Close()
+	}
+
+	// A redirect built from what the client sent must stay on this host.
+	r := httptest.NewRequest(http.MethodGet, "/x", nil)
+	r.RequestURI, r.URL.Path = "//evil.example", ""
+	w := httptest.NewRecorder()
+	d.ServeHTTP(w, r)
+	if got := w.Header().Get("Location"); got != "/evil.example/" {
+		t.Errorf("Location %q leaves the host", got)
+	}
+}
+
+// One string says where, however it is spelled, and it serves a Gateway the
+// same way.
+func TestMountTakesThePathOnce(t *testing.T) {
+	h, _ := newTestHound(t)
+	noFollow := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+	for _, c := range []struct{ at, serves string }{
+		{"/admin/jobs", "/admin/jobs"},
+		{"admin/jobs", "/admin/jobs"},
+		{"/admin/jobs/", "/admin/jobs"},
+		{"//ops//queue//", "/ops/queue"},
+		{"", ""},
+		{"/", ""},
+	} {
+		mux := http.NewServeMux()
+		Mount(mux, c.at, Dashboard(DashboardOptions{Hound: h, Guard: Open}))
+		srv := httptest.NewServer(mux)
+		for _, p := range []string{"/", "/dashboard.js", "/api/overview"} {
+			if res := gwDo(t, http.MethodGet, srv.URL+c.serves+p, nil); res.status != http.StatusOK {
+				t.Errorf("Mount(%q): GET %s is %d", c.at, c.serves+p, res.status)
+			}
+		}
+		if c.serves != "" {
+			res, err := noFollow.Get(srv.URL + c.serves)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			if got := res.Header.Get("Location"); got != c.serves+"/" {
+				t.Errorf("Mount(%q): %s should redirect to its slash, got %d %q", c.at, c.serves, res.StatusCode, got)
+			}
+			if res := gwDo(t, http.MethodGet, srv.URL+"/", nil); res.status != http.StatusNotFound {
+				t.Errorf("Mount(%q) also answers at the root: %d", c.at, res.status)
+			}
+		}
+		srv.Close()
+	}
+
+	mux := http.NewServeMux()
+	Mount(mux, "hound", Gateway(GatewayOptions{Hound: h}))
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	if res := gwDo(t, http.MethodGet, srv.URL+"/hound/health", nil); res.status != http.StatusOK {
+		t.Errorf("a gateway mounted at hound: /hound/health is %d", res.status)
+	}
+
+	for _, pattern := range []string{"GET /admin/jobs", "/jobs/{tenant}"} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("Mount(%q) should panic: it is a pattern, and StripPrefix would never match it", pattern)
+				}
+			}()
+			Mount(http.NewServeMux(), pattern, http.NotFoundHandler())
+		}()
+	}
 }
 
 func dashboardOverviewOf(t *testing.T, base string) dashboardOverview {

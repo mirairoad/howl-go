@@ -44,7 +44,7 @@ const (
 // written in Go. It is an http.Handler, so it mounts where the application
 // says:
 //
-//	mux.Handle("/hound/", http.StripPrefix("/hound", jobs.Gateway(jobs.GatewayOptions{Hound: h, Auth: token})))
+//	jobs.Mount(mux, "/hound", jobs.Gateway(jobs.GatewayOptions{Hound: h, Auth: token}))
 //
 // or stands alone with Hound.Listen. The routes, bodies and status codes are
 // hound's:

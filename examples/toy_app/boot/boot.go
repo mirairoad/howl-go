@@ -157,23 +157,23 @@ func New() (*app.App, http.Handler) {
 	// without Redis and for a dashboard. Mounted only behind a token: the
 	// management half can delete a queue.
 	if token := os.Getenv("HOUND_TOKEN"); token != "" {
-		mux.Handle("/hound/", http.StripPrefix("/hound", jobs.Gateway(jobs.GatewayOptions{
+		jobs.Mount(mux, "/hound", jobs.Gateway(jobs.GatewayOptions{
 			Hound:      queue,
 			Management: jobs.NewManagement(queue.DB(), queue),
 			Auth:       token,
-		})))
+		}))
 	}
 
 	// The operator's view of the same queue: what is waiting, what failed
 	// and why, and a form to run a job by hand. Guard is required, and an
 	// example has no users to ask about — so it checks the one thing it can.
-	mux.Handle("/admin/jobs/", http.StripPrefix("/admin/jobs", jobs.Dashboard(jobs.DashboardOptions{
+	jobs.Mount(mux, "/admin/jobs", jobs.Dashboard(jobs.DashboardOptions{
 		Hound: queue,
 		Title: "toy_app",
 		Guard: loopbackOnly,
 		// With tracing on, a job's trace id becomes a link into the backend.
 		TraceURL: os.Getenv("TRACE_URL"),
-	})))
+	}))
 
 	return a, mux
 }

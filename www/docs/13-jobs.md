@@ -291,14 +291,14 @@ It reads the index sorted sets the engine maintains and never scans the keyspace
 ## The dashboard
 
 ```go
-mux.Handle("/admin/jobs/", http.StripPrefix("/admin/jobs", jobs.Dashboard(jobs.DashboardOptions{
+jobs.Mount(mux, "/admin/jobs", jobs.Dashboard(jobs.DashboardOptions{
 	Hound:    h,
 	Guard:    adminOnly,                                 // required: func(http.Handler) http.Handler
 	TraceURL: "https://jaeger.internal/trace/{traceId}", // optional
-})))
+}))
 ```
 
-An `http.Handler` with its page embedded in it: three files, 65 kB (18 kB gzipped), no templ, no wasm, no font and nothing from another origin. Mounting it is the whole installation, and the trailing slash matters — every URL the page uses is relative to it.
+An `http.Handler` with its page embedded in it: three files, 65 kB (18 kB gzipped), no templ, no wasm, no font and nothing from another origin. Mounting it is the whole installation, and where is yours to say: that one string is the only place the path appears, because every URL the page uses is relative. `jobs.Mount` takes it as configuration spells it — `admin/jobs`, `/admin/jobs` and `/admin/jobs/` are one place, and `""` or `/` is the root, for a dashboard with a port of its own — and is `mux.Handle(at+"/", http.StripPrefix(at, h))` with the two strings kept in step, which is all another router needs to be told. It takes a path, not a pattern: a method or a `{wildcard}` in it panics. A request for the path without its slash is redirected to the one with.
 
 | | |
 |---|---|
@@ -326,9 +326,9 @@ The strip and the live list are kept in the memory of the process that serves th
 ## Over HTTP
 
 ```go
-mux.Handle("/hound/", http.StripPrefix("/hound", jobs.Gateway(jobs.GatewayOptions{
+jobs.Mount(mux, "/hound", jobs.Gateway(jobs.GatewayOptions{
 	Hound: h, Management: m, Auth: token,
-})))
+}))
 ```
 
 `Gateway` is an `http.Handler` with hound's routes, bodies and status codes: `POST /emit`, `/emit/batch`, `/emit/wait` (408 when the wait runs out), `GET /events` (server-sent job-finished events), `/health`, `/metrics` (Prometheus text) and `/management/*`. Mount it behind a token — the management half can delete a queue. `h.Listen(addr, m)` serves it standalone.

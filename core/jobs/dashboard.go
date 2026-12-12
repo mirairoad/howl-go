@@ -5,6 +5,7 @@ import (
 	"embed"
 	"encoding/hex"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -43,6 +44,23 @@ type DashboardOptions struct {
 	MaxBodyBytes int64
 }
 
+// withSlash is the URL the request was made to with a slash on its path —
+// from RequestURI, because StripPrefix has already taken the prefix off
+// r.URL. It reports false when there is nothing to add one to.
+func withSlash(r *http.Request) (string, bool) {
+	u, err := url.ParseRequestURI(r.RequestURI)
+	if err != nil || u.Path == "" || strings.HasSuffix(u.Path, "/") {
+		return "", false
+	}
+	// One leading slash, whatever was sent: "//host/" in a Location header
+	// is another site.
+	to := "/" + strings.TrimLeft(u.EscapedPath(), "/") + "/"
+	if u.RawQuery != "" {
+		to += "?" + u.RawQuery
+	}
+	return to, true
+}
+
 // Open is the Guard that lets every request in. It exists so that an
 // unguarded dashboard is something a reviewer can grep for.
 func Open(next http.Handler) http.Handler { return next }
@@ -66,12 +84,15 @@ const (
 // running, what failed and why, and a form to run a job with a payload typed
 // by hand. It is an http.Handler, mounted where the application says:
 //
-//	mux.Handle("/admin/jobs/", http.StripPrefix("/admin/jobs", jobs.Dashboard(jobs.DashboardOptions{
+//	jobs.Mount(mux, "/admin/jobs", jobs.Dashboard(jobs.DashboardOptions{
 //	    Hound: h,
 //	    Guard: adminOnly,
-//	})))
+//	}))
 //
-// The trailing slash matters: every URL the page uses is relative to it.
+// The path is the application's to choose and that string is the whole of
+// it: every URL the page uses is relative, so nothing else knows where it is
+// mounted. Under another router, strip the prefix and it works the same; a
+// request for the path without its slash is redirected to the one with.
 //
 // It reads through Management — the index sorted sets, never the keyspace —
 // and only while a page is open. Nothing here is on the path of a job.
@@ -203,10 +224,19 @@ func (l *runLog) snapshot(now time.Time) (dashboardRuns, []recentRun) {
 
 func (d *dashboard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
+	read := r.Method == http.MethodGet || r.Method == http.MethodHead
 	if path == "" {
+		// The mount point without its slash. ServeMux redirects that itself
+		// for a "/admin/jobs/" pattern, but not when the application also
+		// registers "/admin/jobs", and not under another router. Served here
+		// the page would be a 200 whose stylesheet and script resolve one
+		// directory up and 404, so it is sent to where they resolve.
+		if to, ok := withSlash(r); ok && read {
+			http.Redirect(w, r, to, http.StatusTemporaryRedirect)
+			return
+		}
 		path = "/"
 	}
-	read := r.Method == http.MethodGet || r.Method == http.MethodHead
 	if !read {
 		if r.Header.Get(dashboardHeader) == "" {
 			writeError(w, http.StatusForbidden, "missing "+dashboardHeader+" header")
