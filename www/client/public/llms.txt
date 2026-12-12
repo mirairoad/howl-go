@@ -1297,9 +1297,12 @@ Rules that are not guessable:
   `howl.job.data` — the payload, redacted under `jobs.Options.Trace` like a db filter. Do
   not add a span attribute holding the payload yourself.
 - **The dashboard is `jobs.Dashboard`**, an `http.Handler` with its page embedded (65 kB, no
-  build step): `mux.Handle("/admin/jobs/", http.StripPrefix("/admin/jobs",
-  jobs.Dashboard(jobs.DashboardOptions{Hound: h, Guard: adminOnly})))` — keep the trailing
-  slash. `Guard` is required and is ordinary middleware; `jobs.Open` lets everyone in and is
+  build step): `jobs.Mount(mux, "/admin/jobs", jobs.Dashboard(jobs.DashboardOptions{Hound: h,
+  Guard: adminOnly}))`. The path is the application's choice and that string is the only
+  place it appears — the page's URLs are relative. `jobs.Mount` mounts a `jobs.Gateway` the
+  same way, takes the path with or without its slashes (`""` is the root of the mux) and
+  panics on a ServeMux pattern; do not write the `mux.Handle` + `http.StripPrefix` pair by
+  hand. `Guard` is required and is ordinary middleware; `jobs.Open` lets everyone in and is
   for development only. `ReadOnly` hides the actions, `TraceURL` (`…/{traceId}`) links a job
   to its trace. Do not write an admin page over `jobs.Gateway` to list or retry jobs.
 - **Do not change a command sequence.** `core/jobs/redis_test.go` asserts each round trip
