@@ -316,6 +316,12 @@ function warmStyles(html) {
   }
 }
 
+// Something that does not know X-Partial answers with a whole document: a file
+// server holding a static export, a handler the application wrote itself. That
+// is a page to load, not a fragment — swapped in, it is a second header and
+// footer inside #outlet.
+const isDocument = (html) => /^\s*<!doctype/i.test(html);
+
 // A fragment request can be redirected, and the entry says so rather than
 // pretending it is the page that was asked for:
 //
@@ -340,9 +346,12 @@ function prefetch(url) {
         const to = new URL(res.url, location.href);
         const html = /^text\/html/i.test(res.headers.get("Content-Type") || "");
         if (to.origin !== location.origin || !html) return { location: res.url };
-        return { url: to.pathname + to.search, html: await res.text(), title: headerTitle(res), at: performance.now() };
+        const body = await res.text();
+        if (isDocument(body)) return { location: res.url };
+        return { url: to.pathname + to.search, html: body, title: headerTitle(res), at: performance.now() };
       }
       const entry = { html: await res.text(), title: headerTitle(res), at: performance.now() };
+      if (isDocument(entry.html)) return { location: url };
       CACHE.set(url, entry);
       warmStyles(entry.html);
       return entry;
@@ -596,21 +605,43 @@ function parseHead(html) {
   return out;
 }
 
+// A //howl:public page painted from app.public.css, written into the document,
+// and its full stylesheet is here with a media that matches nothing: fetched
+// last, blocking nothing. It comes on at `load`, when the paint it would have
+// delayed has happened — or earlier, for a visitor who is already leaving for a
+// page that needs it.
+//
+// Returns the sheets that are still on their way.
+const LATE = [...document.querySelectorAll("link[data-howl-late]")];
+function applyLate() {
+  return LATE.splice(0).filter((link) => {
+    link.media = "all";
+    return !link.sheet;
+  });
+}
+if (document.readyState === "complete") applyLate();
+else addEventListener("load", applyLate, { once: true });
+
+// The whole application's styles, not one page's: swapping without them shows
+// the next page unstyled for as long as they take, so they get longer.
+const LATE_TIMEOUT = 3000;
+
+const settled = (node) =>
+  new Promise((done) => {
+    node.addEventListener("load", done, { once: true });
+    node.addEventListener("error", done, { once: true }); // a 404 must not block the nav
+  });
+
 // Appends the incoming stylesheets and resolves when they have loaded. Returns
 // null when there is nothing to wait for, so the caller can stay synchronous.
 function preloadHead(incoming) {
-  if (!incoming.blocking.length) return null;
-  const loaded = incoming.blocking.map(
-    (node) =>
-      new Promise((done) => {
-        node.addEventListener("load", done, { once: true });
-        node.addEventListener("error", done, { once: true }); // a 404 must not block the nav
-        document.head.appendChild(node);
-      }),
-  );
+  const late = applyLate();
+  if (!incoming.blocking.length && !late.length) return null;
+  const loaded = [...late, ...incoming.blocking].map(settled);
+  for (const node of incoming.blocking) document.head.appendChild(node);
   return Promise.race([
     Promise.all(loaded),
-    new Promise((r) => setTimeout(r, HEAD_TIMEOUT)),
+    new Promise((r) => setTimeout(r, late.length ? LATE_TIMEOUT : HEAD_TIMEOUT)),
   ]);
 }
 

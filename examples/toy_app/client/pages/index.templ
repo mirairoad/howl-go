@@ -5,6 +5,12 @@ import (
 	"github.com/mirairoad/howl-go/examples/toy_app/client/ui"
 )
 
+//howl:public
+
+templ Head() {
+	<title>Home — toy app</title>
+	<meta name="description" content="A howl-go example: routes from the filesystem, the same components on the server and in the browser."/>
+}
 
 templ Page() {
 	<section class="page">
@@ -16,15 +22,15 @@ templ Page() {
 		</p>
 		<div class="grid">
 			<article class="card">
-				<h3>index.templ</h3>
+				<h2>index.templ</h2>
 				<p>A directory containing one becomes a route. <code>about/index.templ</code> → <code>/about</code>.</p>
 			</article>
 			<article class="card">
-				<h3>layout.templ</h3>
+				<h2>layout.templ</h2>
 				<p>Wraps its directory and everything below it, discovered by walking up the tree.</p>
 			</article>
 			<article class="card">
-				<h3>app.templ</h3>
+				<h2>app.templ</h2>
 				<p>The document shell. Reserved, never a route, and skipped entirely for SPA fragments.</p>
 			</article>
 		</div>

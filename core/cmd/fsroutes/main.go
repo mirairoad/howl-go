@@ -36,6 +36,9 @@
 // A `//howl:route` directive overrides the derived pattern outright when the
 // filesystem cannot express what you need, and `//howl:cache 30s` lets the
 // server reuse the page's rendered response for anonymous visitors.
+// `//howl:public` marks a page strangers arrive at cold: its stylesheet goes
+// into the document where that pays, and `howl check` holds it to the rules
+// Lighthouse would.
 //
 // Two reserved names may sit alongside the page component in the same file:
 //
@@ -86,6 +89,7 @@ type route struct {
 	Client    bool
 	Data      string        // //howl:data — this route's own client-data endpoint
 	Cache     time.Duration // //howl:cache — reuse the rendered response
+	Public    bool          // //howl:public — a page strangers arrive at cold
 	Bare      bool          // no layout chain
 	Raw       bool          // no layout chain, no document shell
 	File      string        // relative to pagesDir, for logging
@@ -114,6 +118,10 @@ var (
 	// here rather than at startup so "30 s" is a build error, not a panic in
 	// production.
 	cacheRe = regexp.MustCompile(`(?m)^//howl:cache\s+(\S+)\s*$`)
+	// A page whose first paint matters more than its second navigation. The
+	// argument is captured only to be refused: `//howl:public 30s` is somebody
+	// expecting a cache, and matching nothing would leave the page unmarked.
+	publicRe = regexp.MustCompile(`(?m)^//howl:public\b[ \t]*(.*?)\s*$`)
 )
 
 const (
@@ -261,6 +269,13 @@ func crawl(pagesDir, modulePath string) ([]route, string, error) {
 				return fmt.Errorf("%s: //howl:cache %q is not a positive duration like 30s or 5m", path, raw)
 			}
 		}
+		public := publicRe.FindSubmatch(src)
+		if public != nil && len(public[1]) > 0 {
+			return fmt.Errorf("%s: //howl:public takes no argument, got %q", path, public[1])
+		}
+		if public != nil && mods["raw"] {
+			return fmt.Errorf("%s: a .raw page has no shell, so //howl:public has no stylesheet or <head> to act on", path)
+		}
 		r := route{
 			Pattern:   pat,
 			Label:     label(rel, stem),
@@ -270,6 +285,7 @@ func crawl(pagesDir, modulePath string) ([]route, string, error) {
 			Client:    mods["client"],
 			Data:      directive(dataRe, src),
 			Cache:     ttl,
+			Public:    public != nil,
 			Bare:      mods["bare"] || mods["raw"],
 			Raw:       mods["raw"],
 			File:      relFile,
@@ -510,6 +526,9 @@ func render(routes []route, rootPkg, pagesDir, routerPkg string, wasm bool) ([]b
 			// Nanoseconds, so the table needs no time import; the comment is
 			// for whoever reads the generated file.
 			data += fmt.Sprintf(", Cache: %d /* %s */", int64(r.Cache), r.Cache)
+		}
+		if r.Public {
+			data += ", Public: true"
 		}
 		fmt.Fprintf(&b, "\t\t{Pattern: %q, Label: %q, Page: %s, Head: %s, Mount: %s, Unmount: %s, Layouts: %s, Client: %t, Raw: %t%s},\n",
 			r.Pattern, r.Label, r.page, r.head, r.mount, r.unmount, r.layouts, r.Client, r.Raw, data)

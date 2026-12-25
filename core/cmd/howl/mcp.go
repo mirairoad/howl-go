@@ -160,7 +160,10 @@ func dispatch(root string, req rpcRequest) (any, *rpcError) {
 				"request that is still full server-rendered HTML — for a 2.27 MB gzipped wasm binary loaded " +
 				"lazily. Suggest it for routes behind a login (dashboard, admin, editor) where the payload " +
 				"amortises, not for public pages on mobile data; the mix is the application author's choice " +
-				"and any mix compiles. Before editing a .client route, its layouts or shared components, call " +
+				"and any mix compiles. When asked to make a site faster, raise a Lighthouse score or write a " +
+				"home, landing or pricing page, call howl_conventions with section=\"Public pages\" first: the " +
+				"page is marked with //howl:public, the shell calls router.Styles, and an application-sized " +
+				"stylesheet needs an app.public.css beside it. Before editing a .client route, its layouts or shared components, call " +
 				"howl_conventions with section=\"Client render safety\": process globals describe the wasm " +
 				"build after local navigation, not the running server. Before packaging the app as a native " +
 				"window, call howl_conventions with section=\"Native window\": desktop is a separate module " +
@@ -556,6 +559,7 @@ type pageRoute struct {
 	Mount   bool   `json:"mount"`
 	Data    string `json:"data,omitempty"`
 	Cache   string `json:"cache,omitempty"`
+	Public  bool   `json:"public,omitempty"`
 }
 
 // One regexp per field, applied to one generated line at a time. A single
@@ -572,6 +576,7 @@ var (
 	routeRawRe     = regexp.MustCompile(`Raw: (true|false)`)
 	routeDataRe    = regexp.MustCompile(`Data: "([^"]*)"`)
 	routeCacheRe   = regexp.MustCompile(`Cache: (\d+)`)
+	routePublicRe  = regexp.MustCompile(`Public: (true)`)
 )
 
 func readPageRoutes(root string) any {
@@ -594,6 +599,7 @@ func readPageRoutes(root string) any {
 				Client:  field(routeClientRe) == "true",
 				Raw:     field(routeRawRe) == "true",
 				Data:    field(routeDataRe),
+				Public:  field(routePublicRe) == "true",
 			}
 			if ns, err := strconv.ParseInt(field(routeCacheRe), 10, 64); err == nil && ns > 0 {
 				rt.Cache = time.Duration(ns).String()

@@ -58,7 +58,8 @@ code, pre, .chip { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 .page { max-width: 860px; margin: 0 auto; padding: 2.5rem 1.5rem 4rem; }
 h1 { font-size: 1.9rem; letter-spacing: -0.02em; margin: 0 0 0.6rem; }
 h2 { font-size: 1.15rem; margin: 2.5rem 0 0.75rem; }
-h3 { font-size: 0.95rem; margin: 0 0 0.35rem; color: var(--accent); }
+/* A card's title is an h2 where it follows the page's h1, and looks the same. */
+h3, .card h2 { font-size: 0.95rem; margin: 0 0 0.35rem; color: var(--accent); }
 .lede { color: var(--muted); margin: 0 0 2rem; max-width: 62ch; }
 .hint { color: var(--muted); font-size: 13px; margin-top: 0.9rem; }
 

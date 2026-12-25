@@ -15,3 +15,5 @@ examples/toy_app/toy_desktop
 # browser test harness, Node for tests only
 test/browser/node_modules/
 test/browser/package-lock.json
+test/lighthouse/node_modules/
+test/lighthouse/package-lock.json

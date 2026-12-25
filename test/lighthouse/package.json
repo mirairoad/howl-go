@@ -1,0 +1,9 @@
+{
+  "name": "howl-lighthouse",
+  "private": true,
+  "type": "module",
+  "description": "Lighthouse over the //howl:public pages. Node is a test-time dependency of this directory only, never of the framework.",
+  "devDependencies": {
+    "lighthouse": "^13.9.1"
+  }
+}

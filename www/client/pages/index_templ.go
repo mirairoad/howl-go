@@ -10,6 +10,7 @@ import templruntime "github.com/a-h/templ/runtime"
 
 import "github.com/mirairoad/howl-go/www/client/pages/docs"
 
+//howl:public
 func Head() templ.Component {
 	return templruntime.GeneratedTemplate(func(templ_7745c5c3_Input templruntime.GeneratedComponentInput) (templ_7745c5c3_Err error) {
 		templ_7745c5c3_W, ctx := templ_7745c5c3_Input.Writer, templ_7745c5c3_Input.Context
@@ -60,7 +61,7 @@ func Page() templ.Component {
 			templ_7745c5c3_Var2 = templ.NopComponent
 		}
 		ctx = templ.ClearChildren(ctx)
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 2, "<article class=\"prose\"><h1>One component tree, three runtimes</h1><p class=\"lede\">A <code>templ.Component</code> is just <code>Render(ctx, io.Writer)</code>. It cannot tell whether the writer is an HTTP response, a file, or a <code>strings.Builder</code> inside WebAssembly — so the same component serves all three, with no branching.</p><div class=\"cards\"><article class=\"card\"><h3>Server</h3><p>Real HTML on first paint. Crawlable, works with JavaScript disabled.</p></article><article class=\"card\"><h3>Browser</h3><p>Mark a route <code>.client</code> and wasm renders it locally — zero bytes over the wire.</p></article><article class=\"card\"><h3>Disk</h3><p><code>-static ./dist</code> writes every static route out as a file.</p></article></div><h2>No Node anywhere</h2><p>One Go module. The route table is generated from the directory tree, the client runtime is ~7 KB, and the only build steps are <code>fsroutes</code> and <code>templ generate</code>.</p><h2>Start here</h2><ul class=\"toc\">")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 2, "<article class=\"prose\"><h1>One component tree, three runtimes</h1><p class=\"lede\">A <code>templ.Component</code> is just <code>Render(ctx, io.Writer)</code>. It cannot tell whether the writer is an HTTP response, a file, or a <code>strings.Builder</code> inside WebAssembly — so the same component serves all three, with no branching.</p><div class=\"cards\"><article class=\"card\"><h2>Server</h2><p>Real HTML on first paint. Crawlable, works with JavaScript disabled.</p></article><article class=\"card\"><h2>Browser</h2><p>Mark a route <code>.client</code> and wasm renders it locally — zero bytes over the wire.</p></article><article class=\"card\"><h2>Disk</h2><p><code>-static ./dist</code> writes every static route out as a file.</p></article></div><h2>No Node anywhere</h2><p>One Go module. The route table is generated from the directory tree, the client runtime is ~8 KB, and the only build steps are <code>fsroutes</code> and <code>templ generate</code>.</p><h2>Start here</h2><ul class=\"toc\">")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -72,7 +73,7 @@ func Page() templ.Component {
 			var templ_7745c5c3_Var3 templ.SafeURL
 			templ_7745c5c3_Var3, templ_7745c5c3_Err = templ.JoinURLErrs(templ.SafeURL("/docs/" + d.Slug))
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `client/pages/index.templ`, Line: 43, Col: 47}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `client/pages/index.templ`, Line: 45, Col: 47}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var3))
 			if templ_7745c5c3_Err != nil {
@@ -85,7 +86,7 @@ func Page() templ.Component {
 			var templ_7745c5c3_Var4 string
 			templ_7745c5c3_Var4, templ_7745c5c3_Err = templ.JoinStringErrs(d.Title)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `client/pages/index.templ`, Line: 43, Col: 59}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `client/pages/index.templ`, Line: 45, Col: 59}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var4))
 			if templ_7745c5c3_Err != nil {
@@ -103,7 +104,7 @@ func Page() templ.Component {
 				var templ_7745c5c3_Var5 string
 				templ_7745c5c3_Var5, templ_7745c5c3_Err = templ.JoinStringErrs(d.Blurb)
 				if templ_7745c5c3_Err != nil {
-					return templ.Error{Err: templ_7745c5c3_Err, FileName: `client/pages/index.templ`, Line: 45, Col: 18}
+					return templ.Error{Err: templ_7745c5c3_Err, FileName: `client/pages/index.templ`, Line: 47, Col: 18}
 				}
 				_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var5))
 				if templ_7745c5c3_Err != nil {

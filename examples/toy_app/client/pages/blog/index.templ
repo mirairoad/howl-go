@@ -2,6 +2,13 @@ package blog
 
 import "github.com/mirairoad/howl-go/examples/toy_app/client/store"
 
+//howl:public
+
+templ Head() {
+	<title>Blog — toy app</title>
+	<meta name="description" content="Articles served by one dynamic route file."/>
+}
+
 templ Page() {
 	<section class="page">
 		<h1>Blog</h1>

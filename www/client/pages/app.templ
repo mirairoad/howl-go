@@ -14,8 +14,8 @@ templ App(title, head string) {
 			<meta charset="utf-8"/>
 			<meta name="viewport" content="width=device-width, initial-scale=1"/>
 			<title>{ title }</title>
-			<link rel="stylesheet" href={ router.Asset(ctx, "transitions.css") }/>
-			<link rel="stylesheet" href={ router.Asset(ctx, "app.css") }/>
+			<link rel="icon" type="image/svg+xml" href={ router.Asset(ctx, "favicon.svg") }/>
+			@router.Styles("transitions.css", "app.css")
 			@templ.JSONScript("howl-client", router.ClientConfig(ctx))
 			<script src={ router.Asset(ctx, "app.js") } type="module"></script>
 			<!--page-head-->
@@ -39,7 +39,9 @@ templ App(title, head string) {
 					<p class="side-title">Documentation</p>
 					<ol>
 						for _, d := range docs.Index {
-							@navLink("/docs/"+d.Slug, d.Title)
+							<li>
+								@navLink("/docs/"+d.Slug, d.Title)
+							</li>
 						}
 					</ol>
 				</aside>

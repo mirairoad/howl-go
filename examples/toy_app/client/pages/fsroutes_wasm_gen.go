@@ -20,9 +20,9 @@ import (
 // FsClientRoutes is the route table derived from the page tree.
 func FsClientRoutes() []router.Route {
 	return []router.Route{
-		{Pattern: "/", Label: "Home", Page: nil, Head: nil, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},
-		{Pattern: "/about", Label: "About", Page: nil, Head: nil, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},
-		{Pattern: "/blog", Label: "Blog", Page: nil, Head: nil, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},
+		{Pattern: "/", Label: "Home", Page: nil, Head: nil, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false, Public: true},
+		{Pattern: "/about", Label: "About", Page: nil, Head: nil, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false, Public: true},
+		{Pattern: "/blog", Label: "Blog", Page: nil, Head: nil, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false, Public: true},
 		{Pattern: "/dashboard", Label: "Dashboard", Page: p2.Page, Head: nil, Mount: nil, Unmount: nil, Layouts: []router.Wrapper{p2.Layout}, Client: true, Raw: false},
 		{Pattern: "/dashboard/metrics", Label: "Metrics", Page: p3.Page, Head: p3.Head, Mount: p3.Mount, Unmount: nil, Layouts: []router.Wrapper{p2.Layout}, Client: true, Raw: false, Data: "/api/metrics"},
 		{Pattern: "/dashboard/settings", Label: "Settings", Page: p4.Page, Head: nil, Mount: nil, Unmount: nil, Layouts: []router.Wrapper{p2.Layout}, Client: true, Raw: false},

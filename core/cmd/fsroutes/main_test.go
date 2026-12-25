@@ -3,6 +3,8 @@ package main
 import (
 	"go/parser"
 	"go/token"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -17,7 +19,7 @@ func sampleRoutes() []route {
 	const mod = "example.com/app/client/pages"
 	return []route{
 		{Pattern: "/", Label: "Home", Component: "Page", Head: true},
-		{Pattern: "/about", Label: "About", Component: "Page", Alias: "p0", Import: mod + "/about", Head: true, Cache: 30 * time.Second},
+		{Pattern: "/about", Label: "About", Component: "Page", Alias: "p0", Import: mod + "/about", Head: true, Cache: 30 * time.Second, Public: true},
 		{Pattern: "/dashboard", Label: "Dashboard", Component: "Page", Alias: "p1", Import: mod + "/dashboard", Layouts: []string{"p1.Layout"}},
 		{Pattern: "/dashboard/metrics", Label: "Metrics", Component: "Page", Alias: "p2", Import: mod + "/dashboard/metrics",
 			Head: true, Mount: true, Client: true, Data: "/api/metrics", Layouts: []string{"p1.Layout"}},
@@ -168,5 +170,40 @@ func TestBrowserTableFileName(t *testing.T) {
 		if !strings.HasSuffix(got, "_gen.go") || strings.HasSuffix(got, "_wasm.go") {
 			t.Errorf("%q: wrong kind of name for a generated, js-only file", got)
 		}
+	}
+}
+
+// The directive reaches both tables, and the two spellings that would be
+// quietly wrong are build errors.
+func TestPublicDirective(t *testing.T) {
+	server, browser := tables(t)
+	for name, table := range map[string]string{"server": server, "browser": browser} {
+		for pattern, row := range rows(t, table) {
+			if got, want := strings.Contains(row[len(row)-1], "Public: true"), pattern == "/about"; got != want {
+				t.Errorf("%s table, %s: public = %v, want %v", name, pattern, got, want)
+			}
+		}
+	}
+
+	page := func(name, directive string) error {
+		dir := t.TempDir()
+		src := "package pages\n\n" + directive + "\n\ntempl Page() {\n\t<p>hi</p>\n}\n"
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		routes, _, err := crawl(dir, "example.com/pages")
+		if err == nil && !routes[0].Public {
+			t.Errorf("%s with %q: not public", name, directive)
+		}
+		return err
+	}
+	if err := page("index.templ", "//howl:public"); err != nil {
+		t.Error(err)
+	}
+	if page("index.templ", "//howl:public 30s") == nil {
+		t.Error("an argument was accepted")
+	}
+	if page("embed.raw.templ", "//howl:public") == nil {
+		t.Error("a page with no shell was accepted")
 	}
 }

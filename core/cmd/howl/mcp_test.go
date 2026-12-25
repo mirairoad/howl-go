@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -45,6 +46,33 @@ func TestConventionsNativeWindow(t *testing.T) {
 	for _, want := range []string{"desktop.Run", "Attach", "a.Serve", "go:embed"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("Native window section is missing %q", want)
+		}
+	}
+}
+
+// The instructions are all an agent in somebody else's application sees before it
+// decides what to read. A section they name and nobody can find is a dead end.
+func TestInstructionsNameSectionsThatExist(t *testing.T) {
+	root := project(t, map[string]string{"client/pages/app.templ": goodShell})
+	responses := exchange(t, root, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)
+	text := responses[0]["result"].(map[string]any)["instructions"].(string)
+	named := regexp.MustCompile(`section="([^"]+)"`).FindAllStringSubmatch(text, -1)
+	if len(named) < 4 {
+		t.Fatalf("only %d sections named", len(named))
+	}
+	for _, m := range named {
+		if got := conventions(m[1]); strings.HasPrefix(got, "no section matching") {
+			t.Errorf("section %q: %s", m[1], got)
+		}
+	}
+}
+
+// What an agent needs to convert an application, in the one section it is sent to.
+func TestConventionsPublicPages(t *testing.T) {
+	got := conventions("Public pages")
+	for _, want := range []string{"//howl:public", "@router.Styles", "app.public.css", "source(none)", "'nonce-{nonce}'", "npx lighthouse"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("Public pages section is missing %q", want)
 		}
 	}
 }

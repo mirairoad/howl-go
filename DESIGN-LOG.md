@@ -2206,6 +2206,81 @@ fails with the route's name instead.
 Nothing for an application to adopt: the next run of the generator writes both
 files, and `howl dev` runs it on every save.
 
+## Public pages, audited
+
+The question was whether the pages people arrive at — home, landing, about — can
+be held to a high Lighthouse score while a dashboard is left alone. Every page of
+both example applications was run through Lighthouse 13.9 before anything was
+changed. Performance was already 98 to 100. The points were being lost elsewhere:
+
+| audit | why | cost |
+|---|---|---|
+| errors in console | no icon declared, so `/favicon.ico` was a 404 on every page | best practices 96 |
+| meta description | missing on the docs index and all of the toy app | SEO 90 |
+| list, heading order | `<a>` straight inside `<ol>`; card titles an `<h3>` under the `<h1>` | accessibility 92–98 |
+
+So a score on an example page says little about a real one. A page was built with
+what marketing pages have, one addition at a time: Google Fonts by `<link>` took
+first paint from 0.9 s to 1.6 s, a 150 ms tag in the head to 2.0 s, an unsized hero
+shifted the layout by 0.108, and the three together scored 87. None of that is the
+framework's to fix, but it can be the framework's to notice, which is what the
+`public-*` rules are.
+
+### The stylesheet is the part the framework owns
+
+A linked stylesheet is a round trip before the first paint. Real applications built
+on this ship 340 to 640 kB of Tailwind for every page, because one sheet serves the
+dashboard and the home page both.
+
+| first paint | linked | in the document | small sheet in, the rest after |
+|---|---|---|---|
+| 12 kB gzipped | 0.8 s | 0.6 s | |
+| 45 kB | 1.1 s | 1.0 s | 0.6 s |
+| 83 kB | 1.2 s | | 0.6 s |
+
+Inlining everything is the obvious feature and the middle row is why it is not the
+one here: past the first congestion window the bytes cost what the request did. So
+there is a ceiling, and above it the author says which rules the first paint needs,
+in a file name — `app.public.css` — because extracting them automatically needs a
+browser in the build.
+
+**The mark is a directive, not a modifier.** `.client` changes which binary renders a
+file; this changes nothing about the route, only what is expected of it, which is the
+company `//howl:cache` keeps. It is not inferred either. "No sign-in in front of it"
+is knowledge the framework does not have.
+
+**The shell does not branch.** `router.Styles` is called the same way for every page
+and a resolver in ctx, installed for public routes only, decides. A shell with an
+`if` in it would be the first component that knows how it is being rendered.
+
+**A refused `<style>` is worse than a slow one.** Under a Content-Security-Policy
+without a nonce for styles the page would have no CSS at all, and only in production,
+because `howl dev` never inlines. So the policy already on the response is read, and
+anything it would refuse stays a link. The late sheet is switched on by `app.js`
+rather than the usual inline `onload` for the same reason.
+
+### What the audit turned up on the way
+
+**`-static` wrote half a site.** Pages name `/static/app.153fe9ee.css`; nothing wrote
+it, under that name or any other, so an exported site had no styles and no script.
+It has both now, and that uncovered the next one: with `app.js` running, a click asks a
+file server for a fragment, is given a whole document, and swapped it into `#outlet` —
+a header inside a header. A response that starts with a doctype is loaded instead.
+
+**`app.js` was twice the size its documentation said**, 17.4 kB gzipped against the 8 kB
+it was when that was written, and the difference was comments. They are blanked as the
+file is served, 7.9 kB, a line at a time and keeping the line count, so a stack trace
+still points into the source. No minifier: names and indentation were the small part.
+
+### What was not done
+
+- **`Cache-Control` for a CDN.** A public page is still `private, no-cache`, so an edge
+  will not hold it, and for a distant visitor that is the largest cost left. Doing it
+  needs a promise about cookies and `Vary: X-Partial` that the directive does not make.
+- **Image resizing.** The standard library cannot write WebP or AVIF.
+- **A CI gate.** The target exists; blocked time on a shared runner is noisy enough that
+  the floor needs watching there before it is allowed to fail a build.
+
 ## Jobs: hound, ported
 
 `core/jobs` is hound — the TypeScript job queue this framework's author already

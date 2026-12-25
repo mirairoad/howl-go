@@ -60,6 +60,12 @@ type Route struct {
 	// Authorization, so a page that greets the signed-in user is never
 	// handed to someone else — see app.Config.Cache.
 	Cache time.Duration
+	// Public marks a page strangers arrive at cold — a home page, a landing
+	// page, pricing — from `//howl:public`. Its first paint is worth more than
+	// its second navigation, so router.Styles writes the stylesheet into the
+	// document where that pays, and `howl check` holds the file to what a
+	// search engine and Lighthouse will ask of it.
+	Public bool
 }
 
 var titleTag = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
@@ -262,6 +268,7 @@ const (
 	clientKey
 	statusKey
 	assetsKey
+	stylesKey
 )
 
 func WithRoutes(ctx context.Context, rs []Route) context.Context {
