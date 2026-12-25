@@ -144,6 +144,9 @@ type App struct {
 	// params maps a route pattern to the names of its {placeholders}, so a
 	// request reads them from the mux instead of re-matching the table.
 	params map[string][]string
+	// inlined is each stylesheet as a public page carries it; see styles.go.
+	inlined sync.Map  // name → inlined
+	refused sync.Once // the policy that keeps every sheet a link, said once
 
 	exeOnce sync.Once
 	exeHash string // sha256 of the running binary, hex; see build
@@ -369,6 +372,9 @@ func (a *App) render(w http.ResponseWriter, r *http.Request, rt router.Route, c 
 
 	// A component may change this while it renders — see router.NotFound.
 	ctx = router.WithStatus(a.context(ctx, Canonical(r.URL.Path), a.pathValues(rt.Pattern, r)), status)
+	if rt.Public {
+		ctx = a.withStyles(ctx, rt, w.Header())
+	}
 
 	body := getBuf()
 	defer bufPool.Put(body)
@@ -693,8 +699,18 @@ func localURL(addr string) string {
 }
 
 // Export renders every static route to a directory — the same components, a
-// third caller after SSR and wasm.
+// third caller after SSR and wasm — and writes the static files they name
+// beside them, so the directory is a site rather than half of one.
 func (a *App) Export(dir string) error {
+	// published is every asset URL a page asked for, content hash and all,
+	// against the file behind it. The pages name /static/app.153fe9ee.css, and
+	// a file server has no unhash to find app.css with.
+	published := map[string]string{}
+	asset := func(name string) string {
+		url := a.asset(name)
+		published[strings.TrimPrefix(url, "/static/")] = name
+		return url
+	}
 	for _, rt := range a.cfg.Routes {
 		if strings.Contains(rt.Pattern, "{") {
 			fmt.Printf("skipped %s (dynamic: needs a parameter source)\n", rt.Pattern)
@@ -708,7 +724,10 @@ func (a *App) Export(dir string) error {
 		if err != nil {
 			return err
 		}
-		ctx := a.context(context.Background(), rt.Pattern, nil)
+		ctx := router.WithAssets(a.context(context.Background(), rt.Pattern, nil), asset)
+		if rt.Public {
+			ctx = a.withStyles(ctx, rt, nil)
+		}
 		title, head := rt.HeadParts(ctx, rt.Label)
 		if rt.Raw {
 			err = rt.Component().Render(ctx, f)
@@ -721,6 +740,46 @@ func (a *App) Export(dir string) error {
 		}
 		fmt.Printf("wrote %s\n", path)
 	}
+	if len(a.client.Wasm) > 0 {
+		asset("views.wasm")
+		asset("wasm_exec.js")
+	}
+	return a.exportStatic(filepath.Join(dir, "static"), published)
+}
+
+// exportStatic writes every static file under its own name, which is how
+// hand-written markup and CSS refer to one, and again under each hashed name in
+// published.
+func (a *App) exportStatic(dir string, published map[string]string) error {
+	for _, fsys := range []fs.FS{runtime.Assets(), a.static.FS} {
+		err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
+			// The Brotli copies are named for this server's handler to find;
+			// no other host would look.
+			if err == nil && !d.IsDir() && !strings.HasSuffix(p, ".br") {
+				published[p] = p
+			}
+			return err
+		})
+		if err != nil {
+			return err
+		}
+	}
+	var total int64
+	for to, name := range published {
+		e, err := a.static.load(name)
+		if err != nil {
+			continue // a typo in a page is a 404 here exactly as it is when served
+		}
+		path := filepath.Join(dir, filepath.FromSlash(to))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(path, e.raw, 0o644); err != nil {
+			return err
+		}
+		total += int64(len(e.raw))
+	}
+	fmt.Printf("wrote %s (%d files, %s)\n", dir, len(published), size(total))
 	return nil
 }
 

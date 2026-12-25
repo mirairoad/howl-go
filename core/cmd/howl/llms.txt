@@ -243,6 +243,7 @@ pages. See *Choosing server or client rendering*.
 //howl:route /custom/path      // override the derived pattern outright
 //howl:data  /api/metrics      // this route's own client-data endpoint (.client routes)
 //howl:cache 30s               // reuse the rendered response for anonymous visitors
+//howl:public                  // a page strangers open cold: home, landing, pricing
 ```
 
 `//howl:cache` is a `time.ParseDuration` string; anything else fails `fsroutes`. The server
@@ -257,6 +258,8 @@ rule working. A fragment and a document are separate entries, and the build id i
 that route and hands the body to the renderer; a route that declares none falls back to
 `Config.ClientData`. Endpoints are fetched once and cached, so several routes naming the
 same URL cost one request.
+
+`//howl:public` takes no argument and is refused on a `.raw` page. See *Public pages*.
 
 Directives attach to the file, not to a Go symbol, so several routes can share a package.
 
@@ -343,7 +346,8 @@ templ App(title, head string) {
 		<head>
 			<meta charset="utf-8"/>
 			<title>{ title }</title>                                   <!-- exactly ONE -->
-			<link rel="stylesheet" href="/static/app.css"/>
+			<link rel="icon" type="image/svg+xml" href={ router.Asset(ctx, "favicon.svg") }/>
+			@router.Styles("app.css")                                  <!-- a <link>, or the sheet itself on a //howl:public page -->
 			@templ.JSONScript("howl-client", router.ClientConfig(ctx)) <!-- what the client needs -->
 			<script src="/static/app.js" type="module"></script>
 			<script src="/static/islands.js" type="module"></script>   <!-- your islands, if any -->
@@ -390,6 +394,8 @@ router.Children(routes, "/dashboard") []Route
 router.Lookup(routes, path) (Route, map[string]string, bool)
 router.NeedsWasm(routes) []string
 router.ClientConfig(ctx) router.Client
+router.Asset(ctx, "app.css") string         // content-hashed URL for a static file
+router.Styles("app.css", …)                 // the shell's stylesheets, linked or inlined
 
 router.NotFound(ctx)                        // this response is a 404
 router.SetStatus(ctx, code)                 // any status, from inside a component
@@ -400,7 +406,7 @@ Status works because pages render into a buffer before anything is sent. This is
 a component that fails halfway produces an error page rather than a truncated document.
 
 `router.Route` fields: `Pattern`, `Label`, `Page`, `Head`, `Mount`, `Unmount`, `Layouts`,
-`Client`, `Raw`, `Data`, `Cache`. All produced by `fsroutes` — never construct one by hand outside tests.
+`Client`, `Raw`, `Data`, `Cache`, `Public`. All produced by `fsroutes` — never construct one by hand outside tests.
 
 ---
 
@@ -440,7 +446,7 @@ a.Serve(ln, mux)                        // Listen with the listener already open
 
 a.Handler()                             // Mux wrapped in Use — for tests/custom servers
 a.Wrap(h)                               // apply Use to any handler
-a.Export("./dist")                      // static export of every non-dynamic route
+a.Export("./dist")                      // every non-dynamic route plus the static files they name
 app.SSE(w, r)                           // (*Stream, error); Send(event, data), Done()
 
 app.IsPartial(r)                        // the client runtime asking for a fragment (X-Partial: 1)
@@ -939,6 +945,67 @@ all day rarely have the same visitor.
 `howl.config.wasm` is derived from the route table rather than configured, so
 the browser downloads the binary only for the routes that asked for it — and
 the two sections below are the rules those routes then live under.
+
+---
+
+## Public pages
+
+`//howl:public` marks a page a stranger opens cold — home, landing, pricing, about, a blog
+post. It is per file and opt-in; a dashboard gets nothing from it. Three effects:
+
+1. **`router.Styles` inlines.** The shell calls `@router.Styles("app.css")` once. On an
+   ordinary route that is a `<link>`. On a public one a sheet up to 14 kB gzipped
+   (`router.InlineMax`) is written into the document: first paint 0.9 s → 0.6 s on
+   Lighthouse's simulated phone. A larger `app.css` stays linked **unless
+   `client/public/app.public.css` exists** — a small sheet built from the public pages only —
+   which is inlined while `app.css` follows without blocking (640 kB raw: 1.2 s → 0.6 s).
+   `app.public.css` must be a subset of `app.css`.
+2. **`howl check` holds the page to it**: `public-title`, `public-description`,
+   `public-image-alt` (errors); `public-image-size`, `public-blocking-script`,
+   `public-remote-stylesheet`, `public-wasm`, `public-icon`, `public-styles`,
+   `public-stylesheet-size` (warnings). It reads the page's own file, not the components it calls.
+3. **`make lighthouse` audits it** (`test/lighthouse`, Node, opt-in), from the route table:
+   performance ≥ 95, the other three 100. For another application:
+   `node test/lighthouse/run.mjs --url http://localhost:9000 / /pricing`, on a production build.
+
+Converting an application that already exists — the order matters, each step checks the last:
+
+1. `//howl:public` in the page file, then re-run `fsroutes`. Only pages anyone can open signed out.
+2. In `app.templ`, `@router.Styles("app.css")` in place of `<link rel="stylesheet" href={ router.Asset(ctx, "app.css") }/>`,
+   at the same position. Every other stylesheet `<link>` in the shell still blocks the paint; make
+   it conditional, or fold it in. Add the `<link rel="icon">`.
+3. `howl check`, and fix every `public-*` diagnostic.
+4. On `public-stylesheet-size`, build `client/public/app.public.css` with a second Tailwind input:
+   `@import "tailwindcss" source(none);`, the theme file `app.css` imports, and an `@source` per
+   public page plus `app.templ`. **An `@import` is kept whole**: leave out a component library's
+   sheet unless the page uses it. Narrowing `@source` alone took one real sheet from 45 kB to
+   34 kB gzipped; dropping the library's import and the shared directories, to 10 kB. Add it to
+   the Makefile's `css` target, before `go build`, since the binary embeds it.
+5. With a Content-Security-Policy, put `'nonce-{nonce}'` in `style-src`. A nonce in `script-src`
+   does not cover styles, and `style-src 'self'` keeps the sheet a link (the server logs it once).
+6. Verify on the built binary, never `howl dev`: `curl -s localhost:9000/ | grep -c '<style'` is
+   not 0, and `npx lighthouse@13 http://localhost:9000/ --quiet --chrome-flags=--headless=new
+   --output=json --output-path=lighthouse.json`. Look at the page with `app.css` blocked: what is
+   unstyled is missing from `app.public.css`.
+
+Do not write the `<style>` or a preload by hand, mark a dashboard, or convert the page to `.client`.
+
+Writing one:
+
+- `templ Head()` with a `<title>` and a `<meta name="description">`; exactly one `<h1>`, and no
+  skipped heading level (a card title under the `<h1>` is an `<h2>`; size it in CSS).
+- Every `<img>` has `width`, `height` and `alt`. The top one has `fetchpriority="high"` and a
+  `srcset`, never `loading="lazy"`; the ones below the fold are lazy.
+- Fonts are `.woff2` files in `client/public` with `font-display: swap` and a
+  `<link rel="preload" as="font" type="font/woff2" crossorigin>` in `Head()`. Never a
+  stylesheet on another origin.
+- No plain `<script src>`: `type="module"`, `defer` or `async`, and third-party tags after `load`.
+- No `.client`, no `Mount`. Use an island.
+
+The sheet stays a link under `howl dev` (CSS hot-swap needs one), when it contains `@import` or
+`image-set()`, and when the response's Content-Security-Policy would refuse a `<style>` —
+allow it with `'nonce-{nonce}'` in `style-src` or `default-src` of `mw.CSP`, but not together
+with `//howl:cache`, whose stored copy would repeat one visitor's nonce.
 
 ---
 
@@ -1825,6 +1892,7 @@ actually serves.
 | cache an endpoint | `Cache: api.Cache{TTL: 5 * time.Second}` on the Spec (GET only) |
 | rate limit an endpoint | `Limit: api.Limit{Requests: 5, Window: time.Minute}` on the Spec |
 | rate limit everything else | `mw.Only("/api", mw.RateLimit{Requests: 600, Window: time.Minute}.Handler)` in `Use` |
+| make a home or landing page fast | `//howl:public` in the page file; see *Public pages* |
 | cache a public page | `//howl:cache 30s` in the page file (anonymous visitors only) |
 | redirect from a guard | `app.Redirect(w, r, "/sign-in", http.StatusSeeOther)` |
 | one URL per page | `app.Config{RedirectTrailingSlash: true}` |
@@ -1931,6 +1999,10 @@ one query per cold key rather than one per caller), `api.Request.Header`/`SetCoo
 `app.js` following redirected fragment requests, and `core/jobs` + `core/cmd/fsjobs`
 (the job queue, a port of hound, and its generated table).
 
+`//howl:public` + `Route.Public` + `router.Styles`/`InlineMax` + `app.public.css`, the `public-*`
+check rules and `make lighthouse`; `a.Export` writing the static files its pages name, and
+`app.js` loading a whole document it is given in place of a fragment.
+
 Removed: `signal.WatchAny` and `signal.WatchImmediate` (one `Effect` reading several
 signals is the idiomatic form), and `dom.On`'s handler is now `func(dom.Event)`.
 
@@ -1943,7 +2015,7 @@ but is superseded by `howl-client`.
 ## Reference
 
 - `README.md` — overview, measurements, the client runtime
-- `www/docs/*.md` — routing, rendering, lifecycle, reactivity, navigation, constraints, HTTP, dev server, jobs
+- `www/docs/*.md` — routing, rendering, lifecycle, reactivity, navigation, constraints, HTTP, dev server, jobs, public pages
 - `DESIGN-LOG.md` — why every convention is what it is, and the bugs worth remembering
 - `examples/hello` — smallest standalone module importing the tagged release
 - `examples/toy_app` — dashboard, blog, local-first todos, wasm, islands; `/lab` exercises every browser primitive on one screen

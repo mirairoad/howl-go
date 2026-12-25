@@ -52,7 +52,8 @@ a { color: var(--accent); }
 
 .cards { display: grid; gap: .9rem; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); margin: 1.5rem 0; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 1rem; }
-.card h3 { margin: 0 0 .3rem; }
+/* An h2, because it follows the h1: the level is the outline, the size is this. */
+.card h2 { margin: 0 0 .3rem; font-size: .95rem; letter-spacing: 0; color: var(--accent); }
 .card p { margin: 0; font-size: 13.5px; color: var(--muted); }
 
 .toc { list-style: none; padding: 0; }

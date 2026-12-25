@@ -100,4 +100,13 @@ templ Page() { … }
 
 The server reuses the rendered response for that long, for visitors who send no cookie and no `Authorization` — see [the HTTP layer](/docs/http). A value `time.ParseDuration` does not accept fails `fsroutes`, not the running server.
 
+## Marking a page strangers arrive at
+
+```go
+//howl:public
+templ Page() { … }
+```
+
+The page's stylesheet goes into the document where that paints sooner, and `howl check` holds it to a title, a description and sized images — see [Public pages](/docs/public-pages).
+
 Directives attach to the file, not to a Go symbol, which is why several routes can share a package.

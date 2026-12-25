@@ -1,4 +1,4 @@
-.PHONY: all core db test test-db-pg test-browser test-e2e test-otel sync-llms toy www hello desktop run-desktop dev-desktop dev-toy dev-www clean
+.PHONY: all core db test test-db-pg test-browser test-e2e test-otel lighthouse sync-llms toy www hello desktop run-desktop dev-desktop dev-toy dev-www clean
 
 APPS := examples/toy_app www
 
@@ -44,6 +44,17 @@ test-browser:
 test-e2e:
 	$(MAKE) -C examples/toy_app wasm
 	cd test/e2e && go test -count=1 ./...
+
+# Every //howl:public page of both apps, through Lighthouse on its simulated
+# phone. Like test-browser it needs Node and has to be asked for; unlike it, it
+# needs a Chrome. The apps run as they would in production, so build first.
+#
+# Your own application, or one already running:
+#   node test/lighthouse/run.mjs --url http://localhost:9000 / /pricing
+lighthouse: www toy
+	cd test/lighthouse && npm install --no-audit --no-fund --loglevel=error
+	node test/lighthouse/run.mjs --app www/www --table www/client/pages/fsroutes_gen.go
+	node test/lighthouse/run.mjs --app examples/toy_app/toy_app --table examples/toy_app/client/pages/fsroutes_gen.go
 
 # llms.txt is the source of truth at the repo root. `howl mcp` embeds a copy so
 # the conventions tool answers the same way from a downloaded module as from a

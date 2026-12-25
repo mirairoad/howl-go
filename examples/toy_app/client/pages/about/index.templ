@@ -2,6 +2,12 @@ package about
 
 import "github.com/mirairoad/howl-go/examples/toy_app/client/store"
 
+//howl:public
+
+templ Head() {
+	<title>How the routing works — toy app</title>
+	<meta name="description" content="How a directory of templ files becomes a route table, a layout chain and a wasm build."/>
+}
 
 templ Page() {
 	<section class="page">

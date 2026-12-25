@@ -18,28 +18,30 @@ import (
 	p8 "github.com/mirairoad/howl-go/www/client/pages/docs/lifecycle"
 	p9 "github.com/mirairoad/howl-go/www/client/pages/docs/navigation"
 	p10 "github.com/mirairoad/howl-go/www/client/pages/docs/observability"
-	p11 "github.com/mirairoad/howl-go/www/client/pages/docs/reactivity"
-	p12 "github.com/mirairoad/howl-go/www/client/pages/docs/rendering"
-	p13 "github.com/mirairoad/howl-go/www/client/pages/docs/routing"
+	p11 "github.com/mirairoad/howl-go/www/client/pages/docs/public-pages"
+	p12 "github.com/mirairoad/howl-go/www/client/pages/docs/reactivity"
+	p13 "github.com/mirairoad/howl-go/www/client/pages/docs/rendering"
+	p14 "github.com/mirairoad/howl-go/www/client/pages/docs/routing"
 )
 
 // FsClientRoutes is the route table derived from the page tree.
 func FsClientRoutes() []router.Route {
 	return []router.Route{
-		{Pattern: "/", Label: "Home", Page: Page, Head: Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},
-		{Pattern: "/docs", Label: "Docs", Page: p0.Page, Head: p0.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},
-		{Pattern: "/docs/constraints", Label: "Constraints", Page: p1.Page, Head: p1.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},
-		{Pattern: "/docs/database", Label: "Database", Page: p2.Page, Head: p2.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},
-		{Pattern: "/docs/dev", Label: "Dev", Page: p3.Page, Head: p3.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},
-		{Pattern: "/docs/frontend", Label: "Frontend", Page: p4.Page, Head: p4.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},
-		{Pattern: "/docs/getting-started", Label: "Getting-started", Page: p5.Page, Head: p5.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},
-		{Pattern: "/docs/http", Label: "Http", Page: p6.Page, Head: p6.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},
-		{Pattern: "/docs/jobs", Label: "Jobs", Page: p7.Page, Head: p7.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},
-		{Pattern: "/docs/lifecycle", Label: "Lifecycle", Page: p8.Page, Head: p8.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},
-		{Pattern: "/docs/navigation", Label: "Navigation", Page: p9.Page, Head: p9.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},
-		{Pattern: "/docs/observability", Label: "Observability", Page: p10.Page, Head: p10.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},
-		{Pattern: "/docs/reactivity", Label: "Reactivity", Page: p11.Page, Head: p11.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},
-		{Pattern: "/docs/rendering", Label: "Rendering", Page: p12.Page, Head: p12.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},
-		{Pattern: "/docs/routing", Label: "Routing", Page: p13.Page, Head: p13.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},
+		{Pattern: "/", Label: "Home", Page: Page, Head: Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false, Public: true},
+		{Pattern: "/docs", Label: "Docs", Page: p0.Page, Head: p0.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false, Public: true},
+		{Pattern: "/docs/constraints", Label: "Constraints", Page: p1.Page, Head: p1.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false, Public: true},
+		{Pattern: "/docs/database", Label: "Database", Page: p2.Page, Head: p2.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false, Public: true},
+		{Pattern: "/docs/dev", Label: "Dev", Page: p3.Page, Head: p3.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false, Public: true},
+		{Pattern: "/docs/frontend", Label: "Frontend", Page: p4.Page, Head: p4.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false, Public: true},
+		{Pattern: "/docs/getting-started", Label: "Getting-started", Page: p5.Page, Head: p5.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false, Public: true},
+		{Pattern: "/docs/http", Label: "Http", Page: p6.Page, Head: p6.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false, Public: true},
+		{Pattern: "/docs/jobs", Label: "Jobs", Page: p7.Page, Head: p7.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false, Public: true},
+		{Pattern: "/docs/lifecycle", Label: "Lifecycle", Page: p8.Page, Head: p8.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false, Public: true},
+		{Pattern: "/docs/navigation", Label: "Navigation", Page: p9.Page, Head: p9.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false, Public: true},
+		{Pattern: "/docs/observability", Label: "Observability", Page: p10.Page, Head: p10.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false, Public: true},
+		{Pattern: "/docs/public-pages", Label: "Public-pages", Page: p11.Page, Head: p11.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false, Public: true},
+		{Pattern: "/docs/reactivity", Label: "Reactivity", Page: p12.Page, Head: p12.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false, Public: true},
+		{Pattern: "/docs/rendering", Label: "Rendering", Page: p13.Page, Head: p13.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false, Public: true},
+		{Pattern: "/docs/routing", Label: "Routing", Page: p14.Page, Head: p14.Head, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false, Public: true},
 	}
 }

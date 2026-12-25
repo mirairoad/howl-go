@@ -127,6 +127,81 @@ complete standalone module that imports the tagged framework release.
 Each app's `Makefile` runs the same three steps: generate the route table,
 `templ generate`, build. `www` adds a Markdown step before them.
 
+## Make your public pages fast
+
+*For a person or an agent asked to speed up a howl-go site or raise its Lighthouse
+score. The same steps, with the rules behind them, are `Public pages` in
+[`llms.txt`](llms.txt), which `howl mcp` serves as `howl_conventions`.*
+
+The pages worth this are the ones strangers open: home, landing, pricing, about,
+blog posts. Leave a dashboard alone. Upgrade howl-go first; an older version
+ignores the directive without saying so.
+
+**1. Mark the page and give it a head.** Then re-run `fsroutes`.
+
+```go
+//howl:public
+
+templ Head() {
+	<title>Pricing — Acme</title>
+	<meta name="description" content="What Acme costs, and what is free."/>
+}
+```
+
+**2. Let the shell decide how the CSS arrives.** In `client/pages/app.templ`:
+
+```diff
+-<link rel="stylesheet" href={ router.Asset(ctx, "app.css") }/>
++<link rel="icon" type="image/svg+xml" href={ router.Asset(ctx, "favicon.svg") }/>
++@router.Styles("app.css")
+```
+
+Public pages now carry a small stylesheet in the document; every other page links
+it as before.
+
+**3. Ask what is left**, and fix each `public-*` line it prints:
+
+```bash
+go run github.com/mirairoad/howl-go/core/cmd/howl check
+```
+
+**4. If it says the stylesheet is too big**, build `client/public/app.public.css`
+from the public pages only. It goes in the document, and `app.css` follows without
+holding up the paint. For Tailwind that is a second input file:
+
+```css
+@import "tailwindcss" source(none);
+@import "./theme.css";
+@source "../pages/app.templ";
+@source "../pages/index.templ";
+```
+
+Imports are kept whole, so leave out a component library's stylesheet unless those
+pages use it. In one real application that was the difference between 34 kB
+gzipped and 10 kB.
+
+**5. If you set a Content-Security-Policy**, add `'nonce-{nonce}'` to its
+`style-src`. Without it the stylesheet stays a link, and the server logs a warning.
+
+**6. Measure the built binary**, not `howl dev`, which always links:
+
+```bash
+curl -s localhost:9000/ | grep -c '<style'     # not 0
+npx lighthouse@13 http://localhost:9000/ --chrome-flags=--headless=new --view
+```
+
+What usually costs the points after that is not the framework:
+
+| on the page | first paint | instead |
+|---|---|---|
+| nothing extra | 0.9 s, or 0.6 s with the CSS in the document | |
+| Google Fonts by `<link>` | 1.6 s | a `.woff2` in `client/public`, preloaded, `font-display: swap` |
+| a tag manager in `<head>` | 2.0 s | load it after `load`, or on first interaction |
+| `<img>` with no `width`/`height` | the layout jumps | set both, and `fetchpriority="high"` on the top image |
+| `.client` or `Mount` | megabytes of wasm | an island |
+
+More in [Public pages](www/docs/14-public-pages.md).
+
 ## Documentation
 
 | | |
@@ -142,6 +217,7 @@ Each app's `Makefile` runs the same three steps: generate the route table,
 | [HTTP layer](www/docs/08-http.md) | middleware, static, status, errors, state |
 | [Dev server](www/docs/09-dev.md) | watch, rebuild, restart, live reload |
 | [Document store](www/docs/10-database.md) | `db` — collections as structs, no migrations |
+| [Public pages](www/docs/14-public-pages.md) | first paint, Lighthouse, a large stylesheet |
 
 [DESIGN-LOG.md](DESIGN-LOG.md) records how this was arrived at — the React
 detour and why it was deleted, every measurement, and the bugs worth remembering.
@@ -189,7 +265,7 @@ buffer. That is why every mode below coexists with no branching in components:
 | fragment API | `TodoItem(t).Render(ctx, w)` | one `<li>` |
 | **wasm** | `route.Component().Render(ctx, &sb)` | HTML, in the browser |
 
-## Client (`core/runtime/app.js`, ~23 KB raw / 8.3 KB gzipped)
+## Client (`core/runtime/app.js`, 7.9 KB gzipped as served)
 
 - **Router** — intercepts same-origin `<a>` clicks, swaps `#outlet.innerHTML`,
   `pushState`. Any failure degrades to `location.href`, i.e. a plain MPA.

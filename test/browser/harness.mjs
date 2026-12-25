@@ -22,6 +22,7 @@ const appJS = readFileSync(path.join(here, "../../core/runtime/app.js"), "utf8")
 //   path    the document's URL path and #outlet's data-route
 //   config  merged into the howl-client JSON the shell embeds
 //   outlet  the outlet's initial markup
+//   head    markup for the end of <head>
 //   fetch   (url, init) => Response, for fragments and data
 //   wasm    { render, mount, unmount, routes }: stand in for views.wasm. app.js
 //           only ever sees the three globals Go's main() sets, so a stub that
@@ -35,7 +36,7 @@ const appJS = readFileSync(path.join(here, "../../core/runtime/app.js"), "utf8")
 // Full-document navigations — the build-drift reload, a .raw route — are the
 // one thing jsdom refuses to do; it reports them as "not implemented" errors,
 // which the harness collects in `navigations` instead of printing.
-export function boot({ path: p = "/", config = {}, outlet = "<p>home</p>", fetch: handler, wasm } = {}) {
+export function boot({ path: p = "/", config = {}, outlet = "<p>home</p>", head = "", fetch: handler, wasm } = {}) {
   const navigations = [];
   const errors = [];
   const fetches = [];
@@ -48,7 +49,7 @@ export function boot({ path: p = "/", config = {}, outlet = "<p>home</p>", fetch
 
   const client = JSON.stringify({ build: "b1", ...config });
   const html = `<!doctype html><html><head><title>home</title>
-<script type="application/json" id="howl-client">${client}</script>
+<script type="application/json" id="howl-client">${client}</script>${head}
 </head><body><main id="outlet" data-route="${p}">${outlet}</main></body></html>`;
   const dom = new JSDOM(html, {
     url: "http://localhost" + p,

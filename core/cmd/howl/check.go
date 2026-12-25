@@ -101,6 +101,7 @@ func runCheck(root string, build bool) checkResult {
 	out = append(out, lintComponents(root, files)...)
 	out = append(out, lintPerformance(root, files)...)
 	out = append(out, lintShell(root, files)...)
+	out = append(out, lintPublic(root, files)...)
 	out = append(out, lintEndpoints(root, files)...)
 	out = append(out, lintJobs(root, files)...)
 	out = append(out, lintCollections(root, files)...)

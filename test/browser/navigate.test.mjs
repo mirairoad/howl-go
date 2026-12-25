@@ -172,3 +172,31 @@ test("active links follow router.Under by default and router.Current with data-a
   await howl.navigate("/dashboard");
   assert.deepEqual(active(), ["section", "overview"]);
 });
+
+test("a whole document where a fragment was asked for is loaded, not swapped in", async () => {
+  // A static export behind a file server: it has never heard of X-Partial.
+  const { document, howl, navigations } = boot({
+    fetch: () => new Response("<!DOCTYPE html><html><body><header>chrome</header><main id=\"outlet\"></main></body></html>"),
+  });
+  await howl.navigate("/about");
+  assert.equal(navigations.length, 1, "location.href was assigned");
+  assert.equal(document.querySelector("#outlet header"), null, "a second header landed inside the outlet");
+});
+
+test("leaving a public page waits for the application's stylesheet", async () => {
+  const { document, howl, window } = boot({
+    head: `<link rel="stylesheet" media="not all" data-howl-late href="/static/app.css">`,
+    fetch: () => fragment("Dash", `<h1>Dash</h1>`),
+  });
+  const sheet = document.querySelector("link[data-howl-late]");
+  const heading = () => document.querySelector("#outlet h1")?.textContent;
+
+  howl.navigate("/dashboard");
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(sheet.media, "all", "the sheet is turned on for whoever is leaving");
+  assert.equal(heading(), undefined, "swapped before its styles arrived");
+
+  sheet.dispatchEvent(new window.Event("load"));
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(heading(), "Dash");
+});

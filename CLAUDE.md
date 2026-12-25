@@ -42,6 +42,7 @@ go test ./core/...
 go run ./core/cmd/howl check     # the conventions, enforced
 make test-browser                # app.js in jsdom: the morph, the router, the SPA path with a stubbed renderer. Needs Node; opt-in
 make test-e2e                    # the real views.wasm in headless Chromium via chromedp (test/e2e, its own go.mod)
+make lighthouse                  # every //howl:public page through Lighthouse. Needs Node and a Chrome; opt-in
 make test-otel                   # the otel nested module: traces and metrics over the framework's core/observe seam
 ```
 

@@ -17,7 +17,9 @@ templ App(title, head string) {
 			     present, otherwise the route label is used. Two title elements
 			     and the browser keeps the first, so the page would lose. -->
 			<title>{ title }</title>
-			<link rel="stylesheet" href={ router.Asset(ctx, "app.css") }/>
+			<link rel="icon" type="image/svg+xml" href={ router.Asset(ctx, "favicon.svg") }/>
+			<!-- A <link>, or the sheet itself on a //howl:public page. -->
+			@router.Styles("app.css")
 			<!-- What the client needs to know about the Go half: which routes
 			     the wasm binary renders, and where its data comes from. Both
 			     derived from the same generated table the server uses, so the
