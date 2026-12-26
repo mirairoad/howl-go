@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/parser"
 	"go/token"
 	"io/fs"
@@ -14,6 +15,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -171,6 +173,19 @@ func lintClientRenderSafety(root string, files []sourceFile) []Diagnostic {
 	byDir := map[string][]sourceFile{}
 	clientDirs := map[string]bool{}
 	var clientFiles []string
+	// Only what the browser's build compiles. A page's test imports the server
+	// it is asked of, and the server's route table is a !js file beside the
+	// browser's: followed, either one makes the whole module "client-renderable"
+	// — 2,909 errors in an application with 14 .client pages, none of them real.
+	browser := build.Default
+	browser.GOOS, browser.GOARCH, browser.CgoEnabled = "js", "wasm", false
+	files = slices.DeleteFunc(slices.Clone(files), func(f sourceFile) bool {
+		if !strings.HasSuffix(f.Rel, ".go") {
+			return false
+		}
+		built, err := browser.MatchFile(filepath.Join(root, path.Dir(f.Rel)), path.Base(f.Rel))
+		return strings.HasSuffix(f.Rel, "_test.go") || err == nil && !built
+	})
 	for _, f := range files {
 		dir := path.Dir(f.Rel)
 		if dir == "." {
@@ -236,7 +251,7 @@ func lintClientRenderSafety(root string, files []sourceFile) []Diagnostic {
 	for dir := range surface {
 		serverMarked := false
 		for _, f := range byDir[dir] {
-			if bytes.Contains(f.Body, []byte("//howl:server")) {
+			if serverDirectiveRe.Match(f.Body) {
 				serverMarked = true
 			}
 		}
@@ -305,7 +320,7 @@ func markedServerImport(module, imp string, byDir map[string][]sourceFile) bool 
 	}
 	dir := strings.TrimPrefix(strings.TrimPrefix(imp, module), "/")
 	for _, f := range byDir[dir] {
-		if bytes.Contains(f.Body, []byte("//howl:server")) {
+		if serverDirectiveRe.Match(f.Body) {
 			return true
 		}
 	}
@@ -347,7 +362,9 @@ var (
 	suspiciousClientImportRe = regexp.MustCompile(`/internal/(build|config|auth|session)$`)
 	clientSectionRe          = regexp.MustCompile(`(?m)^//howl:client\s*$`)
 	viewPageRe               = regexp.MustCompile(`(?m)^templ\s+[A-Z]\w*\s*\(\s*\w+\s+Data\s*\)`)
-	serverDirectiveRe        = regexp.MustCompile(`//howl:server`)
+	// The mark, on a line of its own: a comment that explains what is
+	// //howl:server marks nothing.
+	serverDirectiveRe = regexp.MustCompile(`(?m)^//howl:server\b`)
 )
 
 // A page may not import core/app: the generated table lives inside the page

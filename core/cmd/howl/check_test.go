@@ -888,6 +888,36 @@ func Tag() string { return "dev" }
 	}
 }
 
+// What the browser's build leaves out is not on its render surface: a page's
+// test, which imports the server, and a file built for the server alone. The
+// same import in a file the browser compiles is still an error.
+func TestClientSafetyReadsOnlyWhatTheBrowserCompiles(t *testing.T) {
+	files := func(name, constraint string) map[string]string {
+		return map[string]string{
+			"go.mod":                          "module example.com/app\n\ngo 1.25\n",
+			"client/pages/app.templ":          goodShell,
+			"client/pages/index.client.templ": "package pages\n\ntempl Page() { <p>ok</p> }\n",
+			"client/pages/" + name:            constraint + "package pages\n\nimport _ \"example.com/app/server/boot\"\n",
+			"server/boot/boot.go":             "package boot\n\nimport _ \"os\"\n",
+		}
+	}
+	for _, c := range []struct {
+		name, constraint string
+		compiled         bool
+	}{
+		{"index_test.go", "", false},
+		{"table.go", "//go:build !js\n\n", false},
+		{"table_linux.go", "", false},
+		{"table.go", "", true},
+		{"table.go", "//go:build js\n\n", true},
+	} {
+		_, found := rules(runCheck(project(t, files(c.name, c.constraint)), false))["client-imports-server-package"]
+		if found != c.compiled {
+			t.Errorf("%s %q importing the server: an error is %v, want %v", c.name, strings.TrimSpace(c.constraint), found, c.compiled)
+		}
+	}
+}
+
 func TestClientRoutePackageNamedConfigIsNotServerState(t *testing.T) {
 	root := project(t, map[string]string{
 		"go.mod":                 "module example.com/app\n\ngo 1.25\n",
@@ -907,6 +937,29 @@ templ Page() { <p>configuration</p> }
 		if d.Rule == "client-imports-server-package" {
 			t.Fatalf("client route package name produced a server-state error: %#v", d)
 		}
+	}
+}
+
+// A comment about the mark is not the mark.
+func TestAMentionOfHowlServerMarksNothing(t *testing.T) {
+	root := project(t, map[string]string{
+		"go.mod":                 "module example.com/app\n\ngo 1.25\n",
+		"client/pages/app.templ": goodShell,
+		"client/pages/index.client.templ": `package pages
+
+import "example.com/app/client/store"
+
+templ Page() { <span>{ store.Name }</span> }
+`,
+		"client/store/store.go": `package store
+
+// Name is declared here and not in internal/names, which is
+// //howl:server.
+const Name = "ada"
+`,
+	})
+	if d, ok := rules(runCheck(root, false))["client-imports-server-package"]; ok {
+		t.Fatalf("a comment made a package the server's: %#v", d)
 	}
 }
 
