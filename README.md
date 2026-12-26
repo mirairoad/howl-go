@@ -265,7 +265,7 @@ buffer. That is why every mode below coexists with no branching in components:
 | fragment API | `TodoItem(t).Render(ctx, w)` | one `<li>` |
 | **wasm** | `route.Component().Render(ctx, &sb)` | HTML, in the browser |
 
-## Client (`core/runtime/app.js`, 7.9 KB gzipped as served)
+## Client (`core/runtime/app.js`, 8.5 KB gzipped as served)
 
 - **Router** — intercepts same-origin `<a>` clicks, swaps `#outlet.innerHTML`,
   `pushState`. Any failure degrades to `location.href`, i.e. a plain MPA.

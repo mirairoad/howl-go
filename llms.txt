@@ -2001,7 +2001,8 @@ one query per cold key rather than one per caller), `api.Request.Header`/`SetCoo
 
 `//howl:public` + `Route.Public` + `router.Styles`/`InlineMax` + `app.public.css`, the `public-*`
 check rules and `make lighthouse`; `a.Export` writing the static files its pages name, and
-`app.js` loading a whole document it is given in place of a fragment.
+`app.js` taking the page out of a whole document it is given in place of a fragment, so an
+exported site navigates without reloading (another build's document is still loaded).
 
 Removed: `signal.WatchAny` and `signal.WatchImmediate` (one `Effect` reading several
 signals is the idiomatic form), and `dom.On`'s handler is now `func(dom.Event)`.

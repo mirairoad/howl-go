@@ -439,7 +439,7 @@ if next := last.Add(30 * 24 * time.Hour); time.Now().Before(next) {
 
 ### Caching a page
 
-```go
+```templ
 //howl:cache 30s
 templ Pricing() { … }
 ```

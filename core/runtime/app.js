@@ -317,10 +317,40 @@ function warmStyles(html) {
 }
 
 // Something that does not know X-Partial answers with a whole document: a file
-// server holding a static export, a handler the application wrote itself. That
-// is a page to load, not a fragment — swapped in, it is a second header and
-// footer inside #outlet.
+// server holding a static export, a handler the application wrote itself.
+// Swapped in as it is, that is a second header and footer inside #outlet.
 const isDocument = (html) => /^\s*<!doctype/i.test(html);
+
+// The fragment such a document was made from. Every page of an export is this
+// application's own shell round this application's own page, so what the server
+// would have answered is all there: the title, what is between the page-head
+// markers, and what is in #outlet. Loading the document instead threw this copy
+// away, asked for a second one, and lost the nav's scroll position and every
+// island with the old page.
+//
+// Null is a document to load after all. Another application's, one from before
+// the markers, a .raw page — and one from another build, whose styles and
+// scripts this tab does not have: a file server sends no X-Howl-Build, so the
+// id its shell embeds is the only word of a deploy.
+function fragmentIn(html) {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  let build;
+  try {
+    build = JSON.parse(doc.getElementById("howl-client").textContent).build;
+  } catch {
+    return null;
+  }
+  if (!CONFIG.build || !build) return null;
+  if (build !== CONFIG.build) {
+    stale = true;
+    return null;
+  }
+  const head = /<!--page-head-->([\s\S]*?)<!--\/page-head-->/.exec(html);
+  const page = doc.getElementById("outlet");
+  if (!head || !page) return null;
+  const title = doc.querySelector("title")?.outerHTML ?? "";
+  return `<template data-head>${title}${head[1]}</template>${page.innerHTML}`;
+}
 
 // A fragment request can be redirected, and the entry says so rather than
 // pretending it is the page that was asked for:
@@ -335,6 +365,10 @@ const isDocument = (html) => /^\s*<!doctype/i.test(html);
 // signed out — and that is exactly what changes between a hover and a click.
 // Before this, a guard's 302 was followed silently and the sign-in page was
 // swapped in under /dashboard's URL; a reload then disagreed with the screen.
+//
+// A file server's redirect from /about to /about/ is not one of these. The page
+// is a folder with an index.html in it, and still the page that was asked for:
+// shown under the URL in the link, and cached.
 function prefetch(url) {
   if (CACHE.has(url) || INFLIGHT.has(url)) return INFLIGHT.get(url);
   const p = fetch(url, traced({ headers: { "X-Partial": "1" }, credentials: "same-origin" }))
@@ -342,16 +376,22 @@ function prefetch(url) {
       checkBuild(res);
       const leave = res.headers.get("X-Howl-Location");
       if (leave) return { location: leave };
+      const landed = res.redirected ? res.url : url;
+      const to = new URL(landed, location.href);
       if (res.redirected) {
-        const to = new URL(res.url, location.href);
         const html = /^text\/html/i.test(res.headers.get("Content-Type") || "");
-        if (to.origin !== location.origin || !html) return { location: res.url };
-        const body = await res.text();
-        if (isDocument(body)) return { location: res.url };
-        return { url: to.pathname + to.search, html: body, title: headerTitle(res), at: performance.now() };
+        if (to.origin !== location.origin || !html) return { location: landed };
       }
-      const entry = { html: await res.text(), title: headerTitle(res), at: performance.now() };
-      if (isDocument(entry.html)) return { location: url };
+      let html = await res.text();
+      const whole = isDocument(html);
+      // A file server's 404 page is one of ours too, and is loaded: the status
+      // belongs to the document, and to whoever is reading the console.
+      if (whole) html = res.ok ? fragmentIn(html) : null;
+      if (html === null) return { location: landed };
+      const entry = { html, title: headerTitle(res), at: performance.now() };
+      const asked = new URL(url, location.href);
+      const slash = whole && to.pathname === asked.pathname + "/" && to.search === asked.search;
+      if (res.redirected && !slash) return { url: to.pathname + to.search, ...entry };
       CACHE.set(url, entry);
       warmStyles(entry.html);
       return entry;
@@ -491,6 +531,23 @@ if ("scrollRestoration" in history) history.scrollRestoration = "manual";
 
 const rememberScroll = () =>
   history.replaceState({ ...(history.state || {}), scroll: window.scrollY }, "");
+
+// The page in #outlet, as a URL without its hash. A step between two sections
+// of one page changes the hash and fires popstate exactly as leaving the page
+// does, and this is what tells them apart.
+let shown = location.pathname + location.search;
+
+// Where a page starts: the offset asked for, else the element the hash names,
+// else the top.
+function scrollIn(restore, hash) {
+  let id = hash.slice(1);
+  try {
+    id = decodeURIComponent(id);
+  } catch { /* "#100%" is a legal hash and not a legal encoding */ }
+  const target = restore == null && id && document.getElementById(id);
+  if (target) target.scrollIntoView();
+  else window.scrollTo(0, restore ?? 0);
+}
 
 // ---------------------------------------------------------------------------
 // Progress bar, shown only after a delay. A bar that flashes on every fast
@@ -737,18 +794,19 @@ function runTransition(name, swap) {
   }
 }
 
-function applyFragment(url, entry, push, restore, transition, replace) {
+function applyFragment(url, entry, push, restore, transition, replace, hash = "") {
   // Record the outgoing page's scroll on ITS history entry before pushing the
   // new one, otherwise the offset lands on the wrong entry. A replace throws
   // the outgoing entry away, so there is nothing to remember.
   if (push) {
     if (replace) {
-      history.replaceState({ url }, "", url);
+      history.replaceState({ url }, "", url + hash);
     } else {
       rememberScroll();
-      history.pushState({ url }, "", url);
+      history.pushState({ url }, "", url + hash);
     }
   }
+  shown = url;
 
   // View transitions are a nicety; the swap is the contract. A transition that
   // aborts (rapid clicks, hidden tab) never invokes its callback, which would
@@ -778,7 +836,9 @@ function applyFragment(url, entry, push, restore, transition, replace) {
     runUnmount(outlet.dataset.route);
     commitHead(incoming);
     outlet.innerHTML = body;
-    outlet.dataset.route = new URL(url, location.origin).pathname;
+    // The route, as the server writes it: Back to the page a file server first
+    // answered at /about/ is a visit to /about.
+    outlet.dataset.route = canonical(new URL(url, location.origin).pathname);
     hydrate(outlet);
     runMount(outlet.dataset.route);
     // Again, now that the incoming markup exists: the first call updated the
@@ -796,7 +856,7 @@ function applyFragment(url, entry, push, restore, transition, replace) {
     // Must happen AFTER the content exists: startViewTransition defers this
     // callback, so scrolling outside it targets the old, possibly shorter DOM
     // and the browser clamps the offset to 0.
-    window.scrollTo(0, restore ?? 0);
+    scrollIn(restore, hash);
   };
   runTransition(transition, swap);
   if (entry.title && !/<title/i.test(entry.html)) document.title = entry.title;
@@ -805,7 +865,12 @@ function applyFragment(url, entry, push, restore, transition, replace) {
   markActive();
 }
 
-async function navigate(url, { push = true, restore = 0, transition = null, replace = false, fresh = false } = {}) {
+async function navigate(to, { push = true, restore = null, transition = null, replace = false, fresh = false } = {}) {
+  // The hash is the browser's half of a URL: it belongs in the address bar and
+  // decides where the page starts, and is no part of what is fetched or cached.
+  const cut = to.indexOf("#");
+  const url = cut < 0 ? to : to.slice(0, cut);
+  const hash = cut < 0 ? "" : to.slice(cut);
   // A re-render of the page the caller is already on, not a navigation to it.
   //
   // The prefetch cache serves an entry younger than FRESH_MS without asking the
@@ -818,14 +883,14 @@ async function navigate(url, { push = true, restore = 0, transition = null, repl
   // The tab has outlived its build: a swap would render the new server's
   // fragment with the old wasm, app.js and config. Load the document instead.
   if (stale) {
-    location.href = url;
+    location.href = to;
     return;
   }
   // A .raw route is its own document. spaTarget already declines to intercept a
   // link to one, but howl.navigate() and a restored history entry both arrive
   // here without passing through it.
   if (isRawRoute(new URL(url, location.origin).pathname)) {
-    location.href = url;
+    location.href = to;
     return;
   }
 
@@ -839,7 +904,7 @@ async function navigate(url, { push = true, restore = 0, transition = null, repl
     const local = await renderLocally(url);
     if (seq !== mine) return; // a newer navigation won the race
     if (local) {
-      applyFragment(url, local, push, restore, transition, replace);
+      applyFragment(url, local, push, restore, transition, replace, hash);
       const ms = performance.now() - t0;
       navLog && (navLog.textContent =
         `wasm render → ${url} · ${ms.toFixed(1)} ms · 0 bytes · server not contacted`);
@@ -857,7 +922,7 @@ async function navigate(url, { push = true, restore = 0, transition = null, repl
   // Cache hit: render now, no network on the critical path.
   const hit = CACHE.get(url);
   if (hit) {
-    applyFragment(url, hit, push, restore, transition, replace);
+    applyFragment(url, hit, push, restore, transition, replace, hash);
     const age = performance.now() - hit.at;
     const ms = performance.now() - t0;
     navLog && (navLog.textContent =
@@ -911,13 +976,13 @@ async function navigate(url, { push = true, restore = 0, transition = null, repl
       location.href = landed; // a newer build, or redirected to a page that is its own document
       return;
     }
-    applyFragment(landed, entry, push, restore, transition, replace);
+    applyFragment(landed, entry, push, restore, transition, replace, hash);
     const ms = performance.now() - t0;
     navLog && (navLog.textContent =
       `cold nav → ${landed} · fragment ${entry.html.length} B · ${Math.round(ms)} ms (paid the RTT)`);
     finish(span, "fragment", ms, entry.html.length);
   } catch {
-    location.href = url; // any failure degrades to a normal page load
+    location.href = to; // any failure degrades to a normal page load
   } finally {
     if (chrome && seq === mine) {
       document.body.classList.remove("loading");
@@ -996,7 +1061,7 @@ addEventListener("pagehide", report);
 // server paints the first frame, this repaints it at boot, and the toy app's
 // tabs once showed one active tab and then two. test/e2e holds it now.
 function markActive() {
-  const here = location.pathname;
+  const here = canonical(location.pathname); // a file server's /about/ is /about
   for (const a of document.querySelectorAll("a[href]")) {
     let path;
     try {
@@ -1020,19 +1085,32 @@ document.addEventListener("click", (e) => {
   const a = e.target.closest("a[href]");
   const href = spaTarget(a);
   if (!href) return;
+  const { hash } = new URL(a.href);
+  // A section of the page on screen. The browser scrolls to it, moves focus's
+  // starting point there and matches :target, none of which pushState does.
+  if (hash && href === shown) {
+    rememberScroll();
+    return;
+  }
   e.preventDefault();
   if (new URL(href, location.origin).href === location.href) return;
   cancelIntent();
-  navigate(href, { transition: resolveTransition(a) });
+  navigate(href + hash, { transition: resolveTransition(a) });
 });
 
 addEventListener("popstate", (e) => {
   cancelIntent();
+  const url = location.pathname + location.search;
+  const restore = e.state?.scroll;
+  if (url === shown) {
+    scrollIn(restore, location.hash);
+    return;
+  }
   // No link to read the intent from, so a back/forward step takes the document
   // default — played backwards.
-  navigate(location.pathname + location.search, {
+  navigate(url + location.hash, {
     push: false,
-    restore: e.state?.scroll ?? 0,
+    restore,
     transition: reverse(resolveTransition(document.documentElement)),
   });
 });
@@ -1189,7 +1267,7 @@ globalThis.howl = {
     return navigate(String(url), {
       transition: opts.transition || null,
       replace: Boolean(opts.replace),
-      restore: typeof opts.scroll === "number" ? opts.scroll : 0,
+      restore: typeof opts.scroll === "number" ? opts.scroll : null,
       // Skip the prefetch cache for this one. What it is for is re-rendering
       // the current page after a write, where a cached fragment is guaranteed
       // to be the state before it.

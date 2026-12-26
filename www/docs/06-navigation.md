@@ -79,6 +79,8 @@ Conflating them is a nasty bug: a link you decline to *prefetch* is still a link
 
 `history.scrollRestoration` is set to `manual`. The outgoing offset is written to its own history entry before `pushState` and replayed from `popstate`; new navigations start at the top.
 
+A link with a `#hash` starts at that heading, on this page or on another, and the browser's own rules apply: `scroll-padding-top` keeps a heading clear of a sticky bar, and `:target` matches. A hash on the page you are already on is left to the browser entirely, so nothing is fetched.
+
 The restore must run *inside* the swap callback. `startViewTransition` defers that callback, so scrolling outside it targets the old DOM and the browser clamps the offset to 0.
 
 ## Transitions

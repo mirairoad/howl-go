@@ -66,7 +66,7 @@ The swap is a morph, done by `app.js`: the element's existing nodes are reconcil
 
 A page with a store does not fetch its state: the server already rendered from it, so the page serialises that snapshot into its own markup and `Mount` reads it back.
 
-```go
+```templ
 // markup
 @templ.JSONScript("todos", store.SnapshotFrom(ctx))
 

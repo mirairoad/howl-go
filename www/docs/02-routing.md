@@ -75,7 +75,7 @@ templ Layout() {
 
 When the filesystem cannot express what you need:
 
-```go
+```templ
 //howl:route /custom/path
 templ Page() { … }
 ```
@@ -84,7 +84,7 @@ templ Page() { … }
 
 A `.client` route can name the endpoint it renders from, instead of sharing one payload with every other client route:
 
-```go
+```templ
 //howl:data /api/metrics
 templ Page() { … }
 ```
@@ -93,7 +93,7 @@ The browser fetches it before rendering that route and hands the body to the ren
 
 ## Caching a public page
 
-```go
+```templ
 //howl:cache 30s
 templ Page() { … }
 ```
@@ -102,7 +102,7 @@ The server reuses the rendered response for that long, for visitors who send no 
 
 ## Marking a page strangers arrive at
 
-```go
+```templ
 //howl:public
 templ Page() { … }
 ```

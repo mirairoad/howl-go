@@ -61,7 +61,7 @@ func Mount() {
 
 **Example**
 
-```go
+```templ
 package counter
 
 import (
@@ -110,7 +110,7 @@ func Mount() {
 
 **Example** — the whole handoff, in order:
 
-```go
+```templ
 // server, Config.Data
 ctx = store.WithTodos(ctx, db.Snapshot())
 
@@ -210,7 +210,7 @@ root.Delegate("change", "[data-toggle]", func(e dom.Event) {      // inside the 
 
 **Example**
 
-```go
+```templ
 templ Items(items []Item) {
 	for _, it := range items {
 		<li data-key={ strconv.Itoa(it.ID) }>
@@ -246,7 +246,7 @@ func Mount() {
 
 **Example**
 
-```go
+```templ
 templ Page() {
 	<form method="post" action="/api/todos" data-form>
 		<input name="text" required autocomplete="off" data-input/>
@@ -286,7 +286,7 @@ root.Query("[data-form]").On("submit", func(e dom.Event) {
 
 **Example** — from `/lab`:
 
-```go
+```templ
 // markup, outside the list
 <div class="modal" data-modal hidden>
 	<div class="modal-backdrop" data-close></div>
