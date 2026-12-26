@@ -319,6 +319,33 @@ test("after a write no page fetched before it is shown, and [data-warm] fetches 
   assert.equal(partials(s.fetches).length, asked.length, "from that round");
 });
 
+test("howl.forget() drops the pages without going anywhere", async () => {
+  let saved = "before";
+  const s = spa({
+    path: "/", outlet: `<a href="/clients">All</a>`, config: { wasm: [], views: [] },
+    fetch: () => fragment("server", `<p data-drawn>${saved}</p>`),
+  });
+  s.howl.prefetch("/clients");
+  await s.tick(20);
+  saved = "after";
+  s.howl.forget();
+  assert.equal(s.window.location.pathname, "/");
+  await s.howl.navigate("/clients");
+  assert.equal(s.document.querySelector("#outlet [data-drawn]").textContent, "after");
+});
+
+test("[data-warm] waits until the tab is looked at", async () => {
+  const s = spa({ path: "/", outlet: `<nav data-warm><a href="/clients">All</a></nav>`, config: { wasm: [], views: [] } });
+  let hidden = true;
+  Object.defineProperty(s.document, "hidden", { configurable: true, get: () => hidden });
+  await s.tick(60);
+  assert.deepEqual(partials(s.fetches), []);
+  hidden = false;
+  s.document.dispatchEvent(new s.window.Event("visibilitychange"));
+  await s.tick(60);
+  assert.deepEqual(partials(s.fetches), ["/clients"]);
+});
+
 test("[data-warm] is one request at a time, whatever is clicked meanwhile", async () => {
   let open = 0, most = 0;
   const links = [1, 2, 3, 4, 5, 6].map((n) => `<a href="/p/${n}">${n}</a>`).join("");

@@ -128,7 +128,7 @@ A finger does not hover, so on a phone the first visit to every page waits for t
 </nav>
 ```
 
-The pages behind them are fetched while the tab is idle, one at a time, once each per tab, and not under `saveData` or on 2G. The links a new page brings are fetched too.
+The pages behind them are fetched while the tab is idle and on screen, one at a time, once each per tab, and not under `saveData` or on 2G. The links a new page brings are fetched too.
 
 > Measured on a real dashboard with 100 ms of latency: a page nobody had hovered opens in **30 ms** instead of 131.
 
@@ -141,6 +141,8 @@ howl.navigate(url, { fresh: true });
 ```
 
 Everything fetched before the write is dropped, whichever page it was, since a new client is on the list, in a count on the overview and in a menu. The next page anyone opens is asked of the server, and the `data-warm` links are fetched again once five seconds have passed without another write.
+
+`howl.forget()` does the same without going anywhere. Call it when the tab only hears that something changed, over a socket or SSE.
 
 ## Prefetching is not precompiling
 

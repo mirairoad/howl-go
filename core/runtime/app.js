@@ -555,10 +555,13 @@ const idle = (fn) => (window.requestIdleCallback ? window.requestIdleCallback(()
 // then in CACHE and as fresh as anything in it. It is the application that says
 // where, because it is the application's server that draws them: a menu, the
 // rows of a table, and not every link there is.
+//
+// Not in a tab nobody is looking at. A change is heard by every tab there is,
+// and one save would have each of them ask for a whole menu.
 const WARM = new Set();
 let warming = false; // every navigation asks; the round already going answers
 function warmNext() {
-  if (warming || frugal()) return;
+  if (warming || document.hidden || frugal()) return;
   for (const a of document.querySelectorAll("[data-warm] a[href], a[data-warm][href]")) {
     const url = spaTarget(a);
     if (!shouldPrefetch(url) || WARM.has(url) || CACHE.has(url)) continue;
@@ -574,6 +577,8 @@ function warmNext() {
     return;
   }
 }
+
+document.addEventListener("visibilitychange", () => idle(warmNext));
 
 // Pull the WASM renderer down only for users heading into /fast — it is far too
 // big to put on the critical path of a content page.
@@ -1330,6 +1335,7 @@ function syncProps(old, incoming) {
 //
 //   howl.navigate("/dashboard", { replace: true })
 //   howl.prefetch("/reports/2024")
+//   howl.forget()                              // something changed elsewhere
 //   howl.island("counter", (el, props) => { … })
 // ---------------------------------------------------------------------------
 
@@ -1348,6 +1354,9 @@ globalThis.howl = {
   prefetch(url) {
     prefetch(String(url));
   },
+  // What a fresh navigation does by itself, for a change nobody navigates
+  // after: a socket says somebody else saved.
+  forget,
   island: register,
   hydrate,
   // The current navigation's traceparent, for a fetch made from Go: core/dom

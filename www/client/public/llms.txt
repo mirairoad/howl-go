@@ -691,6 +691,7 @@ JS side — `window.howl` is the entire public API:
 ```js
 howl.navigate(url, { replace, transition, scroll, fresh })
 howl.prefetch(url)
+howl.forget()                              // somebody else changed something: drop every cached page
 howl.island(name, (el, props) => { … })   // your islands live in YOUR script, not the framework
 howl.config                                // { wasm: [...], data: "..." }
 ```
@@ -706,8 +707,8 @@ Markup attributes the client runtime understands:
 | `data-animate-rows` | on a list: the morph marks inserted rows `data-entering` for a frame and removed rows `data-leaving` until their transition ends; declare the motion in CSS |
 
 `data-warm` is for the links a person is about to use: a dashboard's menu, the rows of its
-table. They are fetched while the tab is idle, one at a time, once each per tab, and not under
-Save-Data or on 2G. It needs no wasm. With 100 ms of latency it takes a page nobody hovered from
+table. They are fetched while the tab is idle and looked at, one at a time, once each per tab,
+and not under Save-Data or on 2G. It needs no wasm. With 100 ms of latency it takes a page nobody hovered from
 131 ms to 30 ms, which is what a hover gives a mouse and nothing gives a finger. **Each link is
 a server render**, so never put it on a whole document or a public page. What it fetched is
 cached like any prefetch: shown as it is for 15 s, then shown and revalidated.
@@ -725,7 +726,8 @@ write, to this page or another. Without it a fragment cached less than 15 s ago 
 served as-is, which for a form → endpoint → re-render application means the page
 shows the state *before* the change. Every cached page goes, not only the one asked
 for, because a write shows on more than one: do not track that yourself. `data-warm`
-links are fetched again once 5 s have passed without another.
+links are fetched again once 5 s have passed without another. `howl.forget()` is the same
+without the navigation, for a change the tab only hears about, over a socket or SSE.
 
 A `*.raw.templ` route is never intercepted either: it is its own document, so
 swapping it into `#outlet` would dress it in the chrome of whatever page the
