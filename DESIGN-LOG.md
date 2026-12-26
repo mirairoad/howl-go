@@ -2694,6 +2694,13 @@ the menu, and why it does nothing under Save-Data.
   comes with each page's data, which is also when it is fresh.
 - A navigation during a round of `data-warm` started a second round beside the first, and
   two pages were fetched at a time. One flag, and a test that fails without it.
+- `fresh: true` dropped the one URL it was given. A page prefetched less than 15 seconds
+  before a save was then shown as it was before it, with nothing to correct it, and a menu
+  fetched ahead makes that every page. One application had met it already, an Edit link
+  hovered before a save, and kept 40 lines of its own to ask again. A write empties the cache
+  now. The first version fetched the menu again at once, and the same application has a page
+  that asks for itself every two seconds with the same `fresh: true` while a build runs: a
+  round per ask. It waits for five quiet seconds.
 - A loader's "not found" ended its trace span as an error, so every mistyped URL counted as
   a failure. `ErrNotFound` and `Goto` are answers, and only the rest are errors.
 

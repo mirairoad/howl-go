@@ -720,11 +720,12 @@ yesterday's wasm after a deploy — and why a rebuild never needs a hard refresh
 is content-hashed, and the document that names it is `no-cache`. The id is hashed from the
 binary and the wasm, not a start time, so restarting the same build reloads nobody.
 
-`fresh: true` skips the prefetch cache. Use it for the navigation that follows a
-write — re-rendering the page the user is already on. Without it a fragment
-cached less than 15 s ago is served as-is, which for a form → endpoint →
-re-render application means the page shows the state *before* the change and
-then silently corrects itself once the entry ages out.
+`fresh: true` empties the prefetch cache. Use it for the navigation that follows a
+write, to this page or another. Without it a fragment cached less than 15 s ago is
+served as-is, which for a form → endpoint → re-render application means the page
+shows the state *before* the change. Every cached page goes, not only the one asked
+for, because a write shows on more than one: do not track that yourself. `data-warm`
+links are fetched again once 5 s have passed without another.
 
 A `*.raw.templ` route is never intercepted either: it is its own document, so
 swapping it into `#outlet` would dress it in the chrome of whatever page the

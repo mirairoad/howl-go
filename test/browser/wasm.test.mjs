@@ -279,6 +279,46 @@ test("without [data-warm] nothing is fetched before it is wanted", async () => {
   assert.deepEqual(partials(s.fetches), []);
 });
 
+// fresh: true is the navigation after a write, and the write is on more pages
+// than the one it goes to.
+test("after a write no page fetched before it is shown, and [data-warm] fetches them again", async () => {
+  let saved = "before", slow = null;
+  const s = spa({
+    path: "/", outlet: `<nav data-warm><a href="/clients">All</a><a href="/slow">Slow</a></nav>`,
+    config: { wasm: [], views: [] },
+    fetch: async (url) => {
+      const drawn = saved; // what the server knew when it was asked
+      if (url === "/slow" && !slow) await new Promise((ok) => (slow = ok));
+      const nav = url === "/clients/new" ? `<nav data-warm><a href="/clients">All</a></nav>` : "";
+      return fragment("server", `<p data-drawn>${drawn}</p>${nav}`);
+    },
+  });
+  const shown = () => s.document.querySelector("#outlet [data-drawn]").textContent;
+  // The quiet before the next round, in test time.
+  const { setTimeout: wait } = s.window;
+  s.window.setTimeout = (fn, ms) => wait(fn, ms === 5000 ? 100 : ms);
+  await s.tick(60);
+  assert.deepEqual(partials(s.fetches), ["/clients", "/slow"], "both asked for, one not answered yet");
+
+  saved = "after";
+  await s.howl.navigate("/clients/new", { fresh: true });
+  slow();
+  await s.tick(20);
+  await s.howl.navigate("/slow");
+  assert.equal(shown(), "after", "an answer from before the write is not kept, however late it came");
+  for (let i = 0; i < 4; i++) {
+    await s.howl.navigate("/clients/new", { fresh: true, replace: true });
+    await s.tick(40);
+  }
+  assert.ok(!partials(s.fetches).slice(2).includes("/clients"), "not while the writes keep coming");
+  await s.tick(200);
+  const asked = partials(s.fetches);
+  assert.equal(asked.filter((u) => u === "/clients").length, 2, "one round after the last of them");
+  await s.howl.navigate("/clients");
+  assert.equal(shown(), "after");
+  assert.equal(partials(s.fetches).length, asked.length, "from that round");
+});
+
 test("[data-warm] is one request at a time, whatever is clicked meanwhile", async () => {
   let open = 0, most = 0;
   const links = [1, 2, 3, 4, 5, 6].map((n) => `<a href="/p/${n}">${n}</a>`).join("");

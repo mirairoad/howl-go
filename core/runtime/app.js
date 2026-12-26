@@ -305,6 +305,28 @@ const CACHE = new Map(); // url -> {html, title}
 const INFLIGHT = new Map();
 const FRESH_MS = 15000;
 
+// Every page fetched before a write describes the state before it, and not only
+// the page the write was about: a new client is on the clients' list, in the
+// overview's count and in two menus. A request still on its way was drawn
+// before it too, so it may finish and is not kept.
+//
+// The links in [data-warm] are fetched again, once it has been quiet for
+// REWARM_MS: three saves in a row are one round, and a page that asks for
+// itself every two seconds while a build runs is none.
+const REWARM_MS = 5000;
+let writes = 0;
+let rewarm = null;
+function forget() {
+  writes++;
+  CACHE.clear();
+  INFLIGHT.clear();
+  clearTimeout(rewarm);
+  rewarm = setTimeout(() => {
+    WARM.clear();
+    idle(warmNext);
+  }, REWARM_MS);
+}
+
 // Stylesheets already asked for, by href — a preload is pointless twice and a
 // second <link rel=preload> for a sheet the document already has is noise in
 // the network panel.
@@ -386,6 +408,7 @@ function fragmentIn(html) {
 function prefetch(url) {
   if (CACHE.has(url) || INFLIGHT.has(url)) return INFLIGHT.get(url);
   const headers = { "X-Partial": "1", ...(canDraw(url) && { "X-Howl-Data": "1" }) };
+  const before = writes;
   const p = fetch(url, traced({ headers, credentials: "same-origin" }))
     .then(async (res) => {
       checkBuild(res);
@@ -408,12 +431,12 @@ function prefetch(url) {
       const asked = new URL(url, location.href);
       const slash = whole && to.pathname === asked.pathname + "/" && to.search === asked.search;
       if (res.redirected && !slash) return { url: to.pathname + to.search, ...entry };
-      CACHE.set(url, entry);
+      if (before === writes) CACHE.set(url, entry);
       warmStyles(entry.html);
       return entry;
     })
     .catch(() => null)
-    .finally(() => INFLIGHT.delete(url));
+    .finally(() => INFLIGHT.get(url) === p && INFLIGHT.delete(url));
   INFLIGHT.set(url, p);
   return p;
 }
@@ -924,7 +947,7 @@ async function navigate(to, { push = true, restore = null, transition = null, re
   // and the cached fragment is by definition the state before the change. An
   // application doing form -> endpoint -> re-render sees its own writes vanish
   // for fifteen seconds and then appear.
-  if (fresh) CACHE.delete(url);
+  if (fresh) forget();
   // The tab has outlived its build: a swap would render the new server's
   // fragment with the old wasm, app.js and config. Load the document instead.
   if (stale) {

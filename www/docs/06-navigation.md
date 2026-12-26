@@ -134,6 +134,14 @@ The pages behind them are fetched while the tab is idle, one at a time, once eac
 
 Each link is a page the server renders whether or not it is opened, 12 of them about 198 KB gzipped. So put it on a dashboard's menu or the rows of a table, not on a public page. What it fetched is cached like any other prefetch: shown as it is for 15 seconds, and after that shown and checked again.
 
+## After a write
+
+```js
+howl.navigate(url, { fresh: true });
+```
+
+Everything fetched before the write is dropped, whichever page it was, since a new client is on the list, in a count on the overview and in a menu. The next page anyone opens is asked of the server, and the `data-warm` links are fetched again once five seconds have passed without another write.
+
 ## Prefetching is not precompiling
 
 Prefetching moves *when* you pay, not whether. The server still renders the HTML, so a route nobody hovered still costs a round-trip, and changed data costs another.
