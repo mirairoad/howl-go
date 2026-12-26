@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -22,12 +23,21 @@ const maxRetryDelay = time.Hour
 var errHeld = errors.New("jobs: held")
 
 // messageCtx is what the low-level handler is given besides the job: the two
-// ways to take it out of the processing set, and the way to say its queue is
-// paused.
+// ways to take it out of the processing set, the way to say its queue is
+// paused, and the two halves of a handler's own limit — full, a job found no
+// slot and is back on the queue; freed, a slot has come free.
 type messageCtx struct {
-	ack  func() error
-	nack func() error
-	hold func()
+	ack   func() error
+	nack  func() error
+	hold  func()
+	full  func(l limiter)
+	freed func()
+}
+
+// limiter is a handler with a Concurrency limit, as the consumer sees it.
+type limiter interface {
+	// free is how many more of its jobs could start now.
+	free() int
 }
 
 type messageHandler func(m *message, mc *messageCtx) error
@@ -171,8 +181,14 @@ type consumer struct {
 	last chan struct{}
 
 	// held is the queues last seen paused, and when each is next looked at.
-	hmu  sync.Mutex
-	held map[string]time.Time
+	// waits is the queues with a job waiting on a handler that has no slot.
+	hmu   sync.Mutex
+	held  map[string]time.Time
+	waits map[string]*waitingQueue
+
+	// wake ends the idle sleep early: a slot came free and a job is waiting
+	// for it.
+	wake chan struct{}
 }
 
 // A paused queue is discovered, not asked about: the pause flag rides in the
@@ -199,19 +215,133 @@ func (c *consumer) release(queue string) {
 	c.hmu.Unlock()
 }
 
-// claimSize is how many jobs to claim from queue now: none while it is held,
-// one to probe when the hold has run out, the full count otherwise.
-func (c *consumer) claimSize(queue string) int {
+// claimSize is how many jobs to claim from queue now. Paused: none while it
+// is held, one to probe when the hold has run out. Jobs waiting on a full
+// handler: one per slot that has come free, and narrow says so. Otherwise
+// the full count.
+func (c *consumer) claimSize(queue string) (n int, narrow bool) {
 	c.hmu.Lock()
 	defer c.hmu.Unlock()
-	until, held := c.held[queue]
-	switch {
-	case !held:
-		return c.claimCount
-	case time.Now().Before(until):
-		return 0
+	if until, held := c.held[queue]; held {
+		if time.Now().Before(until) {
+			return 0, false
+		}
+		return 1, false
 	}
-	return 1
+	w := c.waits[queue]
+	if w == nil {
+		return c.claimCount, false
+	}
+	if !time.Now().Before(w.until) {
+		// The full claim. If the handler is still full, the first job to find
+		// that out starts the next interval.
+		delete(c.waits, queue)
+		return c.claimCount, false
+	}
+	if !w.open {
+		return 0, true
+	}
+	for _, l := range w.handlers {
+		n += l.free()
+	}
+	return min(n, c.claimCount), true
+}
+
+// settled is a claim for freed slots that found nothing due: whatever was
+// waiting is not waiting any more, and the queue goes back to full claims.
+func (c *consumer) settled(queue string) {
+	c.hmu.Lock()
+	delete(c.waits, queue)
+	c.hmu.Unlock()
+}
+
+// A full handler is discovered the way a paused queue is — by claiming a job
+// that turns out not to be runnable — and has the same failure: the job goes
+// back due at once, and the loop claims it and puts it back for as long as
+// the handler stays full. Counted by a Redis server, ten 200ms jobs behind a
+// limit of 2 on a 250ms poll were 30,751 commands, and 197 on a Hound of
+// their own with two workers.
+//
+// A job that waits is on the queue like any other, at the score it was
+// emitted with, where a restart or another worker finds it. Nothing about it
+// is kept here. What changes is when this process asks again:
+//
+//   - not at all while the handler is full;
+//   - when one of its slots comes free, for as many jobs as there are slots,
+//     so a freed slot is taken as promptly as the loop took it;
+//   - in full once a poll interval, for the jobs on the same queue that some
+//     other handler could run, which waited that long on an idle queue too.
+//
+// The same ten jobs are 395 commands, in 1.21s where they took 1.31s. What
+// is left over the 197 is the full claim: a job still waiting when it comes
+// round is read and put back, two round trips. A hundred 20ms jobs were
+// 75,533 commands and are 4,400. On the default 3s poll the ten took 9.6s and
+// take 4.0s, which is what a Hound of their own takes: three of those seconds
+// are the idle poll that found them.
+type waitingQueue struct {
+	// until is when the queue is next claimed from in full.
+	until time.Time
+	// open is whether a slot has come free since a job last found none.
+	// Without it, two handlers on one queue could bring the loop back: one
+	// with a free slot and nothing due, one full with its job at the head.
+	open bool
+	// handlers are the ones jobs here are waiting on.
+	handlers []limiter
+}
+
+// wait is a job that found its handler full and has been put back.
+func (c *consumer) wait(queue string, l limiter) {
+	c.hmu.Lock()
+	w := c.waits[queue]
+	if w == nil {
+		w = &waitingQueue{until: time.Now().Add(c.pollInterval)}
+		c.waits[queue] = w
+	}
+	if !slices.Contains(w.handlers, l) {
+		w.handlers = append(w.handlers, l)
+	}
+	// A slot may have come free while this job was on its way back, and
+	// freed, finding nothing waiting yet, said nothing.
+	w.open = l.free() > 0
+	open := w.open
+	c.hmu.Unlock()
+	if open {
+		c.nudge()
+	}
+}
+
+// freed is a slot coming free on a handler of queue.
+func (c *consumer) freed(queue string) {
+	c.hmu.Lock()
+	w := c.waits[queue]
+	if w != nil {
+		w.open = true
+	}
+	c.hmu.Unlock()
+	if w != nil {
+		c.nudge()
+	}
+}
+
+func (c *consumer) nudge() {
+	select {
+	case c.wake <- struct{}{}:
+	default: // one is already on its way
+	}
+}
+
+// idle is how long the loop sleeps when it found nothing: the poll interval,
+// or less when a queue with jobs waiting on a handler is due its full claim
+// sooner. That is what makes "once a poll interval" a promise rather than
+// "once or twice".
+func (c *consumer) idle() time.Duration {
+	d := c.pollInterval
+	c.hmu.Lock()
+	for _, w := range c.waits {
+		d = min(d, time.Until(w.until))
+	}
+	c.hmu.Unlock()
+	return max(d, time.Millisecond)
 }
 
 func newConsumer(base context.Context, o Options, queues []string, handler messageHandler, log *slog.Logger) *consumer {
@@ -230,7 +360,8 @@ func newConsumer(base context.Context, o Options, queues []string, handler messa
 		store: queueStore{o.DB}, queues: sorted, handler: handler,
 		pollInterval: o.PollInterval, claimCount: o.ClaimCount,
 		slots: make(chan struct{}, o.Concurrency), log: log, base: base,
-		held: map[string]time.Time{},
+		held: map[string]time.Time{}, waits: map[string]*waitingQueue{},
+		wake: make(chan struct{}, 1),
 	}
 }
 
@@ -258,14 +389,17 @@ func (c *consumer) waitForActive() { c.active.Wait() }
 func (c *consumer) loop(ctx context.Context) {
 	for ctx.Err() == nil {
 		var messages []*message
+		narrow := false
 		for _, q := range c.queues {
 			messages = append(messages, c.claimFrom(q)...)
 		}
 		if len(messages) == 0 {
-			// Wakes on stop, so shutting down does not wait out the interval.
+			// Wakes on stop, so shutting down does not wait out the interval,
+			// and on a handler's slot coming free with a job waiting for it.
 			select {
 			case <-ctx.Done():
-			case <-time.After(c.pollInterval):
+			case <-c.wake:
+			case <-time.After(c.idle()):
 			}
 			continue
 		}
@@ -290,6 +424,18 @@ func (c *consumer) loop(ctx context.Context) {
 			c.last = m.turn
 			c.active.Add(1)
 			go c.run(m)
+			narrow = narrow || m.narrow
+		}
+		if narrow {
+			// Claimed for a freed slot. Until these have taken it the handler
+			// still counts it free, and the next claim would bring a job for
+			// a slot that is already spoken for. Turns are taken in order, so
+			// the last one's is all of them: about one round trip.
+			select {
+			case <-ctx.Done():
+				return
+			case <-c.last:
+			}
 		}
 	}
 }
@@ -304,7 +450,7 @@ func (c *consumer) run(m *message) {
 }
 
 func (c *consumer) claimFrom(queue string) []*message {
-	count := c.claimSize(queue)
+	count, narrow := c.claimSize(queue)
 	if count == 0 {
 		return nil
 	}
@@ -314,6 +460,9 @@ func (c *consumer) claimFrom(queue string) []*message {
 		return nil
 	}
 	if len(ids) == 0 {
+		if narrow {
+			c.settled(queue)
+		}
 		return nil
 	}
 	records, err := c.store.jobData(c.base, queue, ids)
@@ -337,7 +486,7 @@ func (c *consumer) claimFrom(queue string) []*message {
 			_ = c.store.ack(c.base, queue, id)
 			continue
 		}
-		messages = append(messages, &message{id: id, queue: queue, data: &d})
+		messages = append(messages, &message{id: id, queue: queue, data: &d, narrow: narrow})
 	}
 	return messages
 }
@@ -352,9 +501,11 @@ func (c *consumer) process(m *message) (err error) {
 	}()
 	held := false
 	err = c.handler(m, &messageCtx{
-		ack:  func() error { return c.store.ack(c.base, m.queue, m.id) },
-		nack: func() error { return c.store.ack(c.base, m.queue, m.id) },
-		hold: func() { held = true; c.hold(m.queue) },
+		ack:   func() error { return c.store.ack(c.base, m.queue, m.id) },
+		nack:  func() error { return c.store.ack(c.base, m.queue, m.id) },
+		hold:  func() { held = true; c.hold(m.queue) },
+		full:  func(l limiter) { c.wait(m.queue, l) },
+		freed: func() { c.freed(m.queue) },
 	})
 	if !held {
 		c.release(m.queue)

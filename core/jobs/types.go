@@ -236,6 +236,10 @@ type message struct {
 	before <-chan struct{}
 	turn   chan struct{}
 	took   sync.Once
+
+	// narrow marks a job claimed for a handler's freed slot rather than in a
+	// full claim. See consumer.claimSize.
+	narrow bool
 }
 
 // awaitTurn returns once every message dispatched before this one has decided

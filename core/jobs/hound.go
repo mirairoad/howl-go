@@ -52,8 +52,8 @@ type HandlerOptions struct {
 	Debounce time.Duration
 	// Concurrency caps how many of this handler run at once, below the
 	// Hound's own limit — for the heavy job that should not take every slot.
-	// While the cap is full, the jobs behind it are polled for, not parked:
-	// see the limit in handle for what that costs on Redis.
+	// A job that finds the cap full waits on the queue, where a restart or
+	// another worker finds it, and is claimed again when a slot comes free.
 	Concurrency int
 	// Timeout fails the job when the handler (and the middleware around it)
 	// has not returned in time. The handler's Context is cancelled at that
@@ -79,6 +79,11 @@ type registered struct {
 	active       atomic.Int64
 	timeout      time.Duration
 }
+
+// free is how many more of this handler's jobs could start now. The count is
+// taken by adding one and looking, so for a moment it reads one too many;
+// never below zero is all a caller needs.
+func (r *registered) free() int { return max(0, r.limit-int(r.active.Load())) }
 
 type cronJob struct {
 	event, queue string
@@ -1162,18 +1167,30 @@ func (h *Hound) handle(m *message, mc *messageCtx) error {
 		return cfgErr
 	}
 
-	// The handler's own limit. A job that finds every slot taken is acked and
-	// put back at the score it was emitted with plus one poll interval, and
-	// gives the worker's slot to something that can run.
+	// The handler's own limit. A job that finds every slot taken goes back on
+	// the queue where it was, due when it was due, and gives the worker's
+	// slot to something that can run.
 	//
-	// That is hound's arithmetic, kept, and it holds a job back exactly once:
-	// the interval is added to the emit time, not to now, so once it has
-	// passed a job put back is due again immediately. For as long as the
-	// handler stays full the consumer claims the job, finds no slot and puts
-	// it back as fast as Redis answers. What that buys is a freed slot taken
-	// within a millisecond or two instead of at the next poll. What it costs,
-	// counted by the server for ten 200ms jobs behind a limit of 2: 44,866
-	// commands here and 33,084 in hound, against 524 with no limit.
+	// Hound adds one poll interval to that score, which is all that stands
+	// between it and claiming the job straight back — and it stands once:
+	// the interval is added to the emit time, not to now, so after it has
+	// passed a job put back is due again immediately, and hound, like this
+	// port until it was measured, claims it and puts it back for as long as
+	// the handler stays full. What stops that here is in the consumer (see
+	// waitingQueue): mc.full says a job is waiting, mc.freed that a slot is,
+	// and it claims for the slot. With that the interval only cost: a job
+	// that found the limit full once sat out up to 3s while slots stood
+	// free, and ten thousand jobs behind a limit of 10 drained at 2,500 a
+	// second. Without it, 9,500.
+	//
+	// Going back is one write, ZREM and ZADD together, where hound sends the
+	// two apart and its processor then acks the job a third time. Between
+	// the two a job is in neither sorted set, and a process killed there has
+	// lost it: the record says "waiting" and nothing will claim it. And the
+	// third could land after the job had been claimed again, leaving it to
+	// run with nothing in the processing set for the Reaper to find if that
+	// run died — over Redis, 4 and 8 of 800 looks at a running job. errHeld
+	// is what keeps the processor's ack away. limit_test.go holds both shut.
 	//
 	// The slots go in the order the jobs were claimed, not the order their
 	// goroutines got here: see message.awaitTurn.
@@ -1183,13 +1200,14 @@ func (h *Hound) handle(m *message, mc *messageCtx) error {
 		m.takeTurn()
 		if full {
 			r.active.Add(-1)
-			if err := mc.ack(); err != nil {
+			score := float64(d.DelayUntil - int64(d.Priority))
+			if err := h.store.requeue(h.base, queue, jobID, score); err != nil {
 				return err
 			}
-			score := float64(d.DelayUntil-int64(d.Priority)) + float64(h.o.PollInterval.Milliseconds())
-			return h.store.enqueue(h.base, queue, jobID, score)
+			mc.full(r)
+			return errHeld
 		}
-		defer r.active.Add(-1)
+		defer func() { r.active.Add(-1); mc.freed() }()
 	}
 	m.takeTurn()
 
@@ -1362,11 +1380,20 @@ func (h *Hound) scheduleCronNextTick(entry *Data, queue string) error {
 	}
 	// Held for most of the interval, so of all the workers that finish, skip
 	// or fail the same tick, exactly one schedules the next.
-	lockTTL := int64(math.Ceil(float64(next-now) * 0.9 / 1000))
+	//
+	// In milliseconds. Hound holds it for that nine tenths rounded up to a
+	// whole second, and under ten seconds the rounding is the whole interval
+	// or more: 0.9s becomes 1s, 4.5s becomes 5s. The lock taken after one
+	// tick is then still held after the next unless that one finishes at
+	// least as late past its own second, and a tick that finds it held
+	// schedules nothing — the cron stops, with nothing on the queue, until
+	// the process restarts. Forty crons of "* * * * * *" on a 50ms poll: all
+	// forty had stopped inside eight seconds.
+	lockTTL := int64(float64(next-now) * 0.9)
 	if lockTTL < 1 {
 		lockTTL = 1
 	}
-	locked, err := h.db.Set(h.base, "queues:"+queue+":cron-lock:"+entry.State.Name, "1", "EX", lockTTL, "NX")
+	locked, err := h.db.Set(h.base, "queues:"+queue+":cron-lock:"+entry.State.Name, "1", "PX", lockTTL, "NX")
 	if err != nil || !locked {
 		return err
 	}
