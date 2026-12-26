@@ -2266,6 +2266,7 @@ it, under that name or any other, so an exported site had no styles and no scrip
 It has both now, and that uncovered the next one: with `app.js` running, a click asks a
 file server for a fragment, is given a whole document, and swapped it into `#outlet` —
 a header inside a header. A response that starts with a doctype is loaded instead.
+(Since then the page is taken out of it: see *A click on an exported site*, below.)
 
 **`app.js` was twice the size its documentation said**, 17.4 kB gzipped against the 8 kB
 it was when that was written, and the difference was comments. They are blanked as the
@@ -2595,6 +2596,38 @@ counts catch up on the next poll.
 Measured, against a counting `Storage`: the overview is 1 + 7 round trips per
 queue (8, 15, 22 and 43 for one, two, three and six queues), a queue's list is
 6, and both are polled every five seconds only while the tab is visible.
+
+## Links, twice wrong
+
+**A link with a `#hash`.** `app.js` compared URLs without their hash, so a link to a
+section of the same page did nothing and one to a section of another page landed at its
+top. Sections of the page on screen are the browser's now, and a hash on another page
+decides where that page starts. It never reaches the server or the prefetch cache.
+
+### A click on an exported site
+
+It was a full page load, and the page was asked for twice: a file server
+answers a fragment request with the document, and `app.js` threw that away and
+set `location.href`. But an exported document is this application's shell
+round this application's page, so the fragment is in it. `fragmentIn` takes
+out the title, what is between the page-head markers and the contents of
+`#outlet`, and the rest of the client never knows the difference. On this
+documentation's 15 pages, exported, the result is the server's own fragment
+navigation, to the byte. Reading the 95 kB page takes 3.6 ms, before the click
+if there was a hover. From click to the new heading, with 100 ms of latency:
+
+| host | before | after | after, hovered first |
+|---|---|---|---|
+| answers at `/about` | 246 ms | 136 ms | 17 ms |
+| redirects to `/about/` | 344 ms | 239 ms | 15 ms |
+
+Hovering first did little for the old way: 233 and 236 ms.
+
+A document is still loaded when it is somebody else's, a `.raw` page, a 404, or
+from another build. That last one is read from the `howl-client` JSON in it,
+because a file server sends no `X-Howl-Build`. And `/about` redirected to
+`/about/` counts as the page that was asked for: it is shown at `/about` and
+cached, where any other redirect is shown under its own URL and is not.
 
 ## 17. Open questions
 

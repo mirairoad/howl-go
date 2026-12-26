@@ -317,10 +317,40 @@ function warmStyles(html) {
 }
 
 // Something that does not know X-Partial answers with a whole document: a file
-// server holding a static export, a handler the application wrote itself. That
-// is a page to load, not a fragment — swapped in, it is a second header and
-// footer inside #outlet.
+// server holding a static export, a handler the application wrote itself.
+// Swapped in as it is, that is a second header and footer inside #outlet.
 const isDocument = (html) => /^\s*<!doctype/i.test(html);
+
+// The fragment such a document was made from. Every page of an export is this
+// application's own shell round this application's own page, so what the server
+// would have answered is all there: the title, what is between the page-head
+// markers, and what is in #outlet. Loading the document instead threw this copy
+// away, asked for a second one, and lost the nav's scroll position and every
+// island with the old page.
+//
+// Null is a document to load after all. Another application's, one from before
+// the markers, a .raw page — and one from another build, whose styles and
+// scripts this tab does not have: a file server sends no X-Howl-Build, so the
+// id its shell embeds is the only word of a deploy.
+function fragmentIn(html) {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  let build;
+  try {
+    build = JSON.parse(doc.getElementById("howl-client").textContent).build;
+  } catch {
+    return null;
+  }
+  if (!CONFIG.build || !build) return null;
+  if (build !== CONFIG.build) {
+    stale = true;
+    return null;
+  }
+  const head = /<!--page-head-->([\s\S]*?)<!--\/page-head-->/.exec(html);
+  const page = doc.getElementById("outlet");
+  if (!head || !page) return null;
+  const title = doc.querySelector("title")?.outerHTML ?? "";
+  return `<template data-head>${title}${head[1]}</template>${page.innerHTML}`;
+}
 
 // A fragment request can be redirected, and the entry says so rather than
 // pretending it is the page that was asked for:
@@ -335,6 +365,10 @@ const isDocument = (html) => /^\s*<!doctype/i.test(html);
 // signed out — and that is exactly what changes between a hover and a click.
 // Before this, a guard's 302 was followed silently and the sign-in page was
 // swapped in under /dashboard's URL; a reload then disagreed with the screen.
+//
+// A file server's redirect from /about to /about/ is not one of these. The page
+// is a folder with an index.html in it, and still the page that was asked for:
+// shown under the URL in the link, and cached.
 function prefetch(url) {
   if (CACHE.has(url) || INFLIGHT.has(url)) return INFLIGHT.get(url);
   const p = fetch(url, traced({ headers: { "X-Partial": "1" }, credentials: "same-origin" }))
@@ -342,16 +376,22 @@ function prefetch(url) {
       checkBuild(res);
       const leave = res.headers.get("X-Howl-Location");
       if (leave) return { location: leave };
+      const landed = res.redirected ? res.url : url;
+      const to = new URL(landed, location.href);
       if (res.redirected) {
-        const to = new URL(res.url, location.href);
         const html = /^text\/html/i.test(res.headers.get("Content-Type") || "");
-        if (to.origin !== location.origin || !html) return { location: res.url };
-        const body = await res.text();
-        if (isDocument(body)) return { location: res.url };
-        return { url: to.pathname + to.search, html: body, title: headerTitle(res), at: performance.now() };
+        if (to.origin !== location.origin || !html) return { location: landed };
       }
-      const entry = { html: await res.text(), title: headerTitle(res), at: performance.now() };
-      if (isDocument(entry.html)) return { location: url };
+      let html = await res.text();
+      const whole = isDocument(html);
+      // A file server's 404 page is one of ours too, and is loaded: the status
+      // belongs to the document, and to whoever is reading the console.
+      if (whole) html = res.ok ? fragmentIn(html) : null;
+      if (html === null) return { location: landed };
+      const entry = { html, title: headerTitle(res), at: performance.now() };
+      const asked = new URL(url, location.href);
+      const slash = whole && to.pathname === asked.pathname + "/" && to.search === asked.search;
+      if (res.redirected && !slash) return { url: to.pathname + to.search, ...entry };
       CACHE.set(url, entry);
       warmStyles(entry.html);
       return entry;
@@ -796,7 +836,9 @@ function applyFragment(url, entry, push, restore, transition, replace, hash = ""
     runUnmount(outlet.dataset.route);
     commitHead(incoming);
     outlet.innerHTML = body;
-    outlet.dataset.route = new URL(url, location.origin).pathname;
+    // The route, as the server writes it: Back to the page a file server first
+    // answered at /about/ is a visit to /about.
+    outlet.dataset.route = canonical(new URL(url, location.origin).pathname);
     hydrate(outlet);
     runMount(outlet.dataset.route);
     // Again, now that the incoming markup exists: the first call updated the
@@ -1019,7 +1061,7 @@ addEventListener("pagehide", report);
 // server paints the first frame, this repaints it at boot, and the toy app's
 // tabs once showed one active tab and then two. test/e2e holds it now.
 function markActive() {
-  const here = location.pathname;
+  const here = canonical(location.pathname); // a file server's /about/ is /about
   for (const a of document.querySelectorAll("a[href]")) {
     let path;
     try {

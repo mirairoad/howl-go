@@ -118,4 +118,6 @@ Three rules fall out of making this work:
 
 Writes every static route to disk, and the static files the pages name beside them, so the directory can be handed to any file server or CDN. Dynamic routes are skipped and reported — they need a parameter source the filesystem cannot provide.
 
-The client runtime notices when a server answers a fragment request with a whole document, which is all a file server can do, and loads the page instead of swapping it.
+Links still navigate without a reload. A file server answers a fragment request with the whole document, so the client runtime takes the page out of it: the title, what is between the `<!--page-head-->` markers, and the contents of `#outlet`. It loads the document instead when that is not a page of the build the tab was opened with, which is how a new deploy reaches an open tab.
+
+A click costs the whole document rather than a fragment, and a host that keeps `/about` in a folder adds a redirect to `/about/`. A hover hides both, as it does everywhere else.

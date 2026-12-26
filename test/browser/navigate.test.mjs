@@ -173,14 +173,98 @@ test("active links follow router.Under by default and router.Current with data-a
   assert.deepEqual(active(), ["section", "overview"]);
 });
 
-test("a whole document where a fragment was asked for is loaded, not swapped in", async () => {
-  // A static export behind a file server: it has never heard of X-Partial.
-  const { document, howl, navigations } = boot({
-    fetch: () => new Response("<!DOCTYPE html><html><body><header>chrome</header><main id=\"outlet\"></main></body></html>"),
+// exported is a page of a static export, as a file server answers for it: the
+// whole document, whatever was asked for, and none of the server's headers.
+function exported(title, body, { build = "b1", head = "", status = 200 } = {}) {
+  return new Response(`<!DOCTYPE html><html><head><title>${title}</title><link rel="icon" href="/shell.svg">
+<script id="howl-client" type="application/json">{"build":"${build}"}</script>
+<!--page-head-->${head}<!--/page-head--></head>
+<body><header>chrome</header><main id="outlet" data-route="/about">${body}</main><footer>chrome</footer></body></html>`,
+    { status, headers: { "Content-Type": "text/html" } });
+}
+
+test("a page of a static export is taken out of its document and swapped in", async () => {
+  const { document, howl, window, navigations, fetches, tick } = boot({
+    fetch: () => exported("Q &amp; A — t", `<h1>About</h1><p>text</p>`, { head: `<meta name="description" content="a">` }),
   });
+  const nav = document.createElement("nav");
+  document.body.prepend(nav);
+
+  howl.prefetch("/about");
+  await tick(20); // arrived and cached, not merely on its way
   await howl.navigate("/about");
-  assert.equal(navigations.length, 1, "location.href was assigned");
-  assert.equal(document.querySelector("#outlet header"), null, "a second header landed inside the outlet");
+
+  assert.equal(navigations.length, 0, "no full load");
+  assert.equal(fetches.length, 1, "and the page was fetched once, by the hover");
+  assert.equal(document.getElementById("outlet").innerHTML, `<h1>About</h1><p>text</p>`, "the page, without the shell round it");
+  assert.equal(document.title, "Q & A — t");
+  assert.equal(document.querySelectorAll('meta[name="description"]').length, 1);
+  assert.equal(document.querySelector('link[rel="icon"]'), null, "the shell's head is not the page's");
+  assert.equal(window.location.pathname, "/about");
+  assert.ok(nav.isConnected, "the document is the same one");
+});
+
+test("a file server's redirect to the trailing slash is the page that was asked for", async () => {
+  const { document, howl, window, navigations, fetches, tick } = boot({
+    fetch: (url) => redirected(exported("About", `<h1>About</h1>`), `http://localhost${url}/`),
+  });
+  howl.prefetch("/about");
+  await tick(20);
+  await howl.navigate("/about");
+  assert.equal(document.querySelector("#outlet h1")?.textContent, "About");
+  assert.equal(window.location.pathname, "/about");
+  assert.equal(fetches.length, 1, "cached, unlike a redirect to another page");
+  assert.equal(navigations.length, 0);
+});
+
+test("a redirect to another page of an export is shown under that page's URL", async () => {
+  const { howl, window, navigations } = boot({
+    fetch: () => redirected(exported("New", `<h1>New</h1>`), "http://localhost/new/"),
+  });
+  await howl.navigate("/old");
+  assert.equal(window.location.pathname, "/new/");
+  assert.equal(navigations.length, 0);
+});
+
+test("a page a file server answers at a trailing slash is still its route", async () => {
+  const { document, howl } = boot({
+    path: "/about/",
+    fetch: () => exported("About", `<h1>About</h1>`),
+  });
+  document.body.insertAdjacentHTML("afterbegin", `<a id="tab" href="/about" data-active="exact">About</a>`);
+  await howl.navigate("/about/", { fresh: true });
+  assert.equal(document.getElementById("outlet").dataset.route, "/about");
+  assert.equal(document.getElementById("tab").getAttribute("aria-current"), "page");
+});
+
+test("a whole document that is not a page of this build is loaded, not swapped in", async () => {
+  for (const [what, answer] of Object.entries({
+    "another application's": () => new Response(`<!DOCTYPE html><html><body><header>chrome</header><main id="outlet"></main></body></html>`),
+    "a newer build's": () => exported("About", `<h1>About</h1>`, { build: "b2" }),
+    "one without a build": () => exported("About", `<h1>About</h1>`, { build: "" }),
+    "the host's 404 page": () => exported("Not found", `<h1>404</h1>`, { status: 404 }),
+    "one whose shell has no page-head markers": async () =>
+      new Response((await exported("About", `<h1>About</h1>`).text()).replaceAll("page-head", "x")),
+    "a .raw page": async () =>
+      new Response((await exported("Print", `<h1>Print</h1>`).text()).replace(`id="outlet"`, "")),
+  })) {
+    const { document, howl, navigations } = boot({ fetch: answer });
+    await howl.navigate("/about");
+    assert.equal(navigations.length, 1, `${what}: location.href was assigned`);
+    assert.equal(document.getElementById("outlet").textContent, "home", `${what}: nothing was swapped in`);
+  }
+});
+
+test("a static site deployed under an open tab is loaded on the next click, without asking twice", async () => {
+  const { howl, navigations, fetches, tick } = boot({
+    fetch: () => exported("X", `<p>x</p>`, { build: "b2" }),
+  });
+  howl.prefetch("/hovered");
+  await tick(20);
+  assert.equal(navigations.length, 0, "a prefetch never reloads on its own");
+  await howl.navigate("/elsewhere");
+  assert.equal(navigations.length, 1);
+  assert.equal(fetches.length, 1);
 });
 
 test("leaving a public page waits for the application's stylesheet", async () => {
