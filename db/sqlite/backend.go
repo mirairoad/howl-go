@@ -34,7 +34,8 @@ type Conn interface {
 //     first and only the missing ones are added.
 //   - Updates merge through json_patch rather than a recursive deep-set:
 //     RFC 7386 already creates missing parent objects, which is the whole
-//     reason Postgres needed a plpgsql function.
+//     reason Postgres needed a plpgsql function. An object is the exception,
+//     and is set whole (setExpr).
 type Backend struct {
 	conn     Conn
 	table    string
@@ -393,9 +394,16 @@ func (b *Backend) UpdatePathsWhere(ctx context.Context, where db.M, paths map[st
 // A value that arrives as the JSON literal null counts as null here too. It is
 // how a nil pointer field reaches this function, and letting it through the
 // patch would delete the key instead of setting it.
+//
+// An object cannot ride it either. A path is written with an object when a key
+// has gone from it, and merging the object left over the one stored keeps that
+// key and reports no error: a permission taken off a role stayed on it, until
+// 2026-12-26. The patch carries an empty object, for the parents and nothing
+// else, and json_set then replaces what is there, as Postgres's deep-set does.
 func (b *Backend) setExpr(paths map[string]any, o db.UpdateOptions) (string, []any, error) {
 	merge := map[string]any{}
-	var nulls []string
+	var nulls, objects []string
+	var values []any
 	for _, path := range sortedKeys(paths) {
 		encoded, err := json.Marshal(paths[path])
 		if err != nil {
@@ -404,6 +412,11 @@ func (b *Backend) setExpr(paths map[string]any, o db.UpdateOptions) (string, []a
 		if paths[path] == nil || string(encoded) == "null" {
 			nulls = append(nulls, path)
 			continue
+		}
+		if encoded[0] == '{' { // json.Marshal compacts, a RawMessage's leading space included
+			objects = append(objects, path)
+			values = append(values, string(encoded))
+			encoded = []byte("{}")
 		}
 		if err := nest(merge, path, json.RawMessage(encoded)); err != nil {
 			return "", nil, err
@@ -417,6 +430,14 @@ func (b *Backend) setExpr(paths map[string]any, o db.UpdateOptions) (string, []a
 	params := []any{string(encoded)}
 	expr := "json_patch(doc, json(?))"
 
+	for i, path := range objects {
+		literal, err := jsonPath(strings.Split(path, "."))
+		if err != nil {
+			return "", nil, err
+		}
+		expr = "json_set(" + expr + ", " + literal + ", json(?))"
+		params = append(params, values[i])
+	}
 	for _, path := range nulls {
 		literal, err := jsonPath(strings.Split(path, "."))
 		if err != nil {
