@@ -2357,7 +2357,7 @@ over the HTTP gateway — is typed by the job handed to it.
 ### What the tests found
 
 The suite is hound's own, ported — 13 files, ~200 cases — plus the wire tests.
-348 cases pass in two seconds and cover 84% of statements; the 349th is
+358 cases pass in three seconds and cover 85% of statements; the 359th is
 the live-Redis test, skipped unless `REDIS_URL` is set. Four things came out of it that were not
 in the brief.
 
@@ -2501,6 +2501,8 @@ in the same 1.3 s. If it is ever changed it should be changed in hound too —
 adding the interval to now instead of to the emit time ends the loop, and
 costs a freed slot up to a poll interval of idleness.
 
+It was changed, another way: see "A full limit that waits", below.
+
 ### One engine, a goroutine per job
 
 Hound runs in one thread: its `concurrency` is how many handlers may be
@@ -2596,6 +2598,95 @@ counts catch up on the next poll.
 Measured, against a counting `Storage`: the overview is 1 + 7 round trips per
 queue (8, 15, 22 and 43 for one, two, three and six queues), a queue's list is
 6, and both are polled every five seconds only while the tab is visible.
+
+### A full limit that waits
+
+The loop behind a full `Concurrency` limit was kept because it was hound's.
+Asked how many jobs 35,000 commands were for, the answer was ten, and that was
+the end of keeping it. The condition for changing it was that nothing a job
+depends on moves: no job twice, the same checks in the same order, and a
+restart or a cron no worse off.
+
+So a waiting job is still what it was in Redis — out of the processing set,
+onto the queue — and what changed is when the worker asks again. Not while the handler is full. When a slot comes free,
+for one job per slot. And in full once a poll interval, for the jobs on the
+same queue that another handler could run, which is how long they wait on an
+idle queue. A waiting job is never held in the worker's memory and never
+re-scored by it: both were considered, and both give a restart, a retry or a
+cron's next tick something to collide with. On the queue, there is nothing to
+lose.
+
+Ten 200 ms jobs two at a time on a 250 ms poll, counted by the server: 30,751
+commands and 1.31 s before, 395 and 1.21 s after, 197 on a Hound of their own.
+A hundred 20 ms jobs, 75,533 and 4,400. On the default 3 s poll the ten took
+9.6 s and take 4.0 s, three of them the idle poll that found the jobs.
+
+Hound's score for a job put back is its own plus one poll interval, and that
+was kept at first, as the one thing between hound and its loop. Ten thousand
+jobs behind a limit of 10 then drained at 2,500 a second with a handler that
+does nothing: a job that found the limit full once was not due for up to 3 s,
+and the run ended waiting for those. With the worker no longer asking, the
+interval protects nothing. A job goes back where it was, as it does from a
+paused queue, keeps its place in line, and the same ten thousand drain at
+9,500.
+
+Looking for what a restart could break found two things hound's put-back
+already did. It is two round trips, and between them the job is in neither
+sorted set: a worker killed there has lost it, and the loop spent its life
+there — a storage that looked each time counted 15,411 such moments in a third
+of a second. And hound's processor acks the job once more afterwards, which
+can land after the job has been claimed again: over Redis a running job was
+missing from the processing set at 4 and 8 of 800 looks, where the Reaper
+could not have found it. The put-back is one write now and the extra ack is
+gone.
+
+Then a real worker process, twenty jobs behind one slot on a real Redis, and
+`SIGKILL` at four different moments. The old loop left 2, 0, 1 and 1 of the
+twenty in neither set, and the worker that took over finished 18, 20, 19 and
+19. This one left none in any of the four, and the worker that took over
+finished twenty each time and ran none of them twice.
+
+### Ten thousand jobs, one core and ten
+
+`BenchmarkThroughput`: `EmitBatch` writes ten thousand jobs, a worker starts,
+and the clock runs until the last is recorded as completed. Nothing sleeps.
+Jobs a second, three runs each, Ryzen 7 5800H, Redis 8 on loopback:
+
+| storage, `Concurrency` | 1 core | 10 cores |
+|---|---|---|
+| Redis, 1 | 3,831 | 3,742 |
+| Redis, 10 | 14,383 | 14,151 |
+| Redis, 100 | 16,805 | 19,281 |
+| Redis, 100, the job's limit 10 | 11,125 | 9,483 |
+| Redis, 100, SHA-256 of 256 KiB in the handler | 5,130 | 16,592 |
+| memory, 100 | 35,757 | 48,774 |
+| memory, 100, SHA-256 | 6,313 | 17,734 |
+
+The first measurement had one core as fast as ten in every row, the hashing
+one included, which cannot be: ten thousand of those digests are 1.28 s of one
+core. `-cpu 1,10 -benchtime 1x` reports, for the first of the two, the trial
+iteration the testing package runs before it sets `GOMAXPROCS`. One run per
+core count, and the row moved from 17,600 to 6,313.
+
+What is left is the real answer, and it is the same shape: over Redis, with a
+handler that does nothing, cores do not matter. A job is six round trips on
+one connection and Redis answers them one at a time; `Concurrency` — how many
+are in flight — is the dial, and it runs out between 10 and 100. Cores matter
+exactly as far as the handler has something to compute.
+
+### A cron that stopped
+
+The test written to show a cron keeps time beside a full handler failed two
+runs in twelve — and one in twelve on the old code. The lock that lets one worker schedule
+the next tick is held for nine tenths of the interval, rounded up to a whole
+second, and under ten seconds that is the whole interval or more. A tick that
+finishes sooner past its second than the one before finds the lock held and
+schedules nothing; the queue is then empty and only a restart brings the cron
+back. Forty crons of `* * * * * *` on a 50 ms poll: all forty had stopped
+within eight seconds. It is hound's arithmetic, `Math.ceil(ms * 0.9 / 1000)`
+with `EX`. Here it is the same nine tenths in milliseconds, `PX`, on the same
+key, and of forty none stopped. A cron of a minute or more was never affected:
+its lock is 54 s.
 
 ## Links, twice wrong
 

@@ -182,7 +182,9 @@ var Sweep = jobs.Define(jobs.Spec[jobs.None]{
 
 Hound, given the same ten jobs on the same server, runs them the same way: 8 in the first pair, the rest in pairs in no fixed order, the same retries at the same distances.
 
-**A full `Concurrency` limit is paid for in commands.** A step that finds both slots taken goes back on the queue; after the first poll interval it is due again immediately, and is claimed and put back until a slot frees. That is why the next pair starts within a millisecond or two of the last finishing rather than at the next poll, and it is hound's behaviour, kept. Counted by the server, the tick above is 44,866 commands — 33,084 from hound — and 524 with the limit removed. Use the limit for the job that must not crowd out the others. To pace a queue, give it its own Hound with a low `Options.Concurrency`: ten 200 ms jobs two at a time took 1.26 s and 178 commands that way, and 1.31 s and 35,842 behind a limit of 2.
+**A full `Concurrency` limit is a wait.** A step that finds both slots taken goes back on the queue where it was, in one write, and the worker does not ask for it again until a slot comes free — then it claims one job for that slot, which is why the next pair starts within a millisecond or two of the last finishing rather than at the next poll. Nothing about a waiting job is kept in the worker: it is on the queue, where a restart or another worker finds it. Once a poll interval the queue is claimed from in full, for the jobs on it that some other handler could run; the ones still waiting are read and put back, two round trips each, so a job that shares a queue with a full handler waits no longer than it would on an idle queue.
+
+Hound claims a waiting job and puts it back for as long as the handler is full, and this port did until it was counted. Ten 200 ms jobs two at a time on a 250 ms poll, by the server's count: 30,751 commands and 1.31 s then, 395 and 1.21 s now, 197 on a Hound of their own with `Options.Concurrency: 2`. A hundred 20 ms jobs: 75,533 then, 4,400 now. On the default 3 s poll the ten took 9.6 s and take 4.0 s, three of them the idle poll that found the jobs.
 
 ## Concurrency is goroutines
 
@@ -209,6 +211,37 @@ A job is a record under a state key and a member of a sorted set whose score is 
 A worker claims due jobs atomically, runs them and records how each ended. One that dies mid-job leaves an entry in the processing set; the Reaper of whichever worker is alive returns it to the queue after `VisibilityTimeout`. So delivery is **at least once** — a handler has to tolerate running twice — and a job that kills its worker every time is failed after `MaxReclaims` rather than handed to the next worker forever.
 
 A handler that panics is a failed job, not a dead worker. A payload that does not decode into the `Spec`'s type, or that its `Validate` refuses, fails without spending retries: it would be exactly as wrong on the next attempt.
+
+## Throughput
+
+`BenchmarkThroughput` in `core/jobs/bench_test.go` is ten thousand jobs: `EmitBatch` writes them, a worker starts, and the clock runs until the last one is recorded as completed. Nothing sleeps. The handler returns at once, except in the last row of each half, where it computes a SHA-256 of 256 KiB — 0.13 ms of one core. Jobs a second, the mean of three runs, on a Ryzen 7 5800H with Go 1.27.4 and Redis 8 in Docker on the same machine:
+
+| storage | `Concurrency` | handler | 1 core | 10 cores |
+|---|---|---|---|---|
+| Redis | 1 | returns | 3,831 | 3,742 |
+| Redis | 10 | returns | 14,383 | 14,151 |
+| Redis | 100 | returns | 16,805 | 19,281 |
+| Redis | 100, the job's own limit 10 | returns | 11,125 | 9,483 |
+| Redis | 100 | SHA-256 | 5,130 | 16,592 |
+| memory | 1 | returns | 34,972 | 34,410 |
+| memory | 10 | returns | 34,470 | 35,353 |
+| memory | 100 | returns | 35,757 | 48,774 |
+| memory | 100, the job's own limit 10 | returns | 35,933 | 8,484 |
+| memory | 100 | SHA-256 | 6,313 | 17,734 |
+
+`EmitBatch` wrote the ten thousand at 80,000 a second to Redis and 140,000 to 160,000 to memory.
+
+- **Over Redis, a handler that does nothing is limited by Redis, not by cores.** A job is six round trips on one connection, and one core sends them as fast as ten. What raises the rate is `Concurrency` — more round trips in flight at once — from 3,800 a second at 1 to 14,000 at 10; past that the server is the limit.
+- **Cores count when the handler computes.** With 0.13 ms of real work in each job, ten cores drain 3.2 times what one does.
+- **A job's own limit of 10 costs a quarter to a third** against ten workers with no limit (11,125 and 9,483, against 14,383 and 14,151): each freed slot is a claim of its own.
+- **Memory is one mutex**, and sorts a queue again after each change to it. Ten thousand queued jobs behind a limit, on ten cores, are many small claims of a long queue: 8,484. It is the storage for tests and for an application that does not need its jobs to survive a restart.
+
+```sh
+go test -run '^$' -bench Throughput -benchtime 3x -cpu 1 ./core/jobs
+REDIS_URL=redis://127.0.0.1:6379/15 go test -run '^$' -bench Throughput -benchtime 3x -cpu 10 ./core/jobs
+```
+
+One run for each core count: with `-cpu 1,10 -benchtime 1x` the first of the two is measured before `GOMAXPROCS` is set.
 
 ## Storage
 
@@ -352,6 +385,8 @@ A `Broker` is Redis pub/sub: events to whoever is listening now, with no persist
 ## Where it differs from hound
 
 - **A paused queue keeps its jobs.** Hound's processor acks a job claimed while its queue is paused; it is then in neither sorted set and never runs. Here it goes back to the queue, due when it was due, in the same single round trip — and the queue is then looked at once per poll interval, four round trips, until it is resumed.
+- **A job waiting on a full `Concurrency` limit waits.** Hound claims it and puts it back until a slot is free — 30,751 commands for ten jobs — in two round trips with a moment between them when the job is in neither sorted set, and then acks it once more, which can take a job that has just been claimed again out of the processing set. Hound also puts it back one poll interval later than it was due, so a job that found the limit full once sits out up to 3 s with slots free. Here it goes back where it was, in one write, and is claimed when a slot comes free: 395 commands, and a worker killed at any point leaves every waiting job on the queue. Killed with `SIGKILL` at four moments with twenty jobs behind one slot, the loop lost 2, 0, 1 and 1 of them for good; this lost none, and the worker that took over ran each once.
+- **A cron more often than every ten seconds keeps going.** Hound holds the lock that lets one worker schedule the next tick for nine tenths of the interval rounded up to a whole second, which under ten seconds is the whole interval; a tick that finishes a little sooner past its second than the one before finds it held and schedules nothing, and the cron stops until a restart. Of forty crons of `* * * * * *`, all forty had stopped within eight seconds. The lock is held in milliseconds here (`PX`, same key), and none do.
 - **Handlers run in parallel.** A job is a goroutine, not a turn on one thread: `Concurrency: 16` ran sixteen CPU-bound jobs 11.2× faster than `Concurrency: 1`, where hound's stayed at 1.0×. State that handlers share needs a lock.
 - **No global instance.** `jobs.New` returns a value; `Hound.create`'s singleton and `_reset` have no counterpart.
 - **`Options.Context` replaces the `ctx` option**, and carries dependencies through `core/state`.

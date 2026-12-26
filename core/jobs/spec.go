@@ -48,8 +48,8 @@ type Spec[D any] struct {
 	Debounce time.Duration
 	// Concurrency caps how many of this job run at once in this process. The
 	// slots go to jobs in the order they were claimed, highest priority
-	// first. A queue that is often deeper than this cap is busy on Redis for
-	// as long as it is: see HandlerOptions.Concurrency.
+	// first. A job that finds the cap full waits on the queue and is claimed
+	// again when a slot comes free: see HandlerOptions.Concurrency.
 	Concurrency int
 	// Timeout fails the job when the handler has not returned in time.
 	Timeout time.Duration

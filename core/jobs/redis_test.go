@@ -993,6 +993,17 @@ func TestLiveRedis(t *testing.T) {
 
 	t.Run("engine", func(t *testing.T) { exerciseEngine(t, db) })
 
+	t.Run("full handler", func(t *testing.T) {
+		prefix := "t" + execID()
+		h := New(Options{DB: db, Concurrency: 6, PollInterval: 5 * time.Millisecond, JobStateTTL: time.Minute, NoShutdownHook: true})
+		t.Cleanup(func() {
+			h.Stop()
+			_ = NewManagement(db, h).Queues.Reset(bg(), prefix+"-one")
+			_, _ = db.ZRem(bg(), queueRegistryKey, prefix+"-one")
+		})
+		exerciseFullHandler(t, h, db, prefix, 200)
+	})
+
 	t.Run("cron fan-out", func(t *testing.T) {
 		prefix := "t" + execID()
 		h := New(Options{DB: db, Concurrency: 4, PollInterval: 50 * time.Millisecond, JobStateTTL: time.Minute, NoShutdownHook: true})

@@ -1439,10 +1439,12 @@ Rules that are not guessable:
   `tasks.Step.Emit(c, data)` in the handler, or one `c.EmitBatch`. Put the tick's time in
   the payload so a tick that runs twice emits the same jobs. Example:
   `examples/toy_app/server/jobs/scheduled/fan_out.job.go`.
-- **`Spec.Concurrency` is not a rate limit.** While it is full, the jobs behind it are
-  claimed and put back continuously: ten 200 ms jobs behind a limit of 2 cost 35,842 Redis
-  commands, and 178 on a Hound of their own with `Options.Concurrency: 2`. Use it for the
-  job that must not take every worker; pace a queue with its own Hound.
+- **`Spec.Concurrency` is a wait, not a poll.** A job that finds the limit full goes back
+  on the queue in one write and is claimed when a slot comes free: ten 200 ms jobs behind a
+  limit of 2 are 395 Redis commands (30,751 as hound does it; 197 on a Hound of their own
+  with `Options.Concurrency: 2`). Jobs still waiting are read and put back once a poll
+  interval, two round trips each. Do not keep a waiting job in memory or re-score it from
+  the worker: on the queue is what makes a restart lose nothing.
 - **`Start` takes SIGINT/SIGTERM** (stop, let handlers finish, exit). Set
   `Options.NoShutdownHook` and call `h.Stop()` when the application has its own sequence.
 - **Do not open a span in a handler** — each runs in a `job {name}` span already, inside the
