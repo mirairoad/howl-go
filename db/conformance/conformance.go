@@ -16,14 +16,15 @@ package conformance
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/mirairoad/howl-go/db"
 )
 
 // Doc is the document every case in the suite is written against: a required
-// field, a defaulted field, a number to compare, a slice, and a sub-document
-// to reach into with a dot-path.
+// field, a defaulted field, a number to compare, a slice, a sub-document to
+// reach into with a dot-path, and a map, whose keys come and go.
 type Doc struct {
 	db.Doc
 	Name    string   `json:"name"`
@@ -31,6 +32,9 @@ type Doc struct {
 	Score   int64    `json:"score"`
 	Tags    []string `json:"tags"`
 	Profile Profile  `json:"profile"`
+	// Grants is a permission table in miniature, because that is where a key
+	// that will not go away costs the most.
+	Grants map[string][]string `json:"grants"`
 }
 
 // Profile is the nested document, so the suite can prove a deep-set leaves
@@ -38,6 +42,7 @@ type Doc struct {
 type Profile struct {
 	Plan  string `json:"plan"`
 	Seats int64  `json:"seats"`
+	Note  string `json:"note,omitempty"`
 }
 
 // Defaults fills the fields a caller may leave out.
@@ -47,6 +52,9 @@ func (d *Doc) Defaults() {
 	}
 	if d.Tags == nil {
 		d.Tags = []string{}
+	}
+	if d.Grants == nil {
+		d.Grants = map[string][]string{}
 	}
 }
 
@@ -80,6 +88,7 @@ func Run(t *testing.T, factory func(*testing.T) Service) {
 		{"PatchValidates", patchValidates},
 		{"PatchFields", patchFields},
 		{"PatchClearsAField", patchClearsAField},
+		{"PatchRemovesANestedKey", patchRemovesANestedKey},
 		{"PatchLeavesOrphansAlone", patchLeavesOrphansAlone},
 		{"SoftDeleteHides", softDeleteHides},
 		{"DeleteTwiceIsNotFound", deleteTwiceIsNotFound},
@@ -281,6 +290,56 @@ func patchClearsAField(t *testing.T, s Service) {
 	if stored.Score != 0 {
 		t.Errorf("stored score = %d; the cleared value did not reach storage", stored.Score)
 	}
+}
+
+// A key taken out below the top level is gone from storage: out of a map, and
+// out of a sub-document whose empty field is omitted. A backend that merges the
+// object it is handed keeps the key, answers no error, and a permission somebody
+// took away is still held.
+func patchRemovesANestedKey(t *testing.T, s Service) {
+	ctx := t.Context()
+	seed := func(name string) Doc {
+		return create(t, s, Doc{Name: name,
+			Grants:  map[string][]string{"accounts": {"read"}, "roles": {"read", "edit"}},
+			Profile: Profile{Plan: "free", Seats: 3, Note: "ask first"}})
+	}
+	left := map[string][]string{"accounts": {"read"}}
+	check := func(how string, id string, answered Doc, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", how, err)
+		}
+		stored, err := s.Get(ctx, id)
+		if err != nil {
+			t.Fatalf("%s: get: %v", how, err)
+		}
+		for where, got := range map[string]Doc{"answered": answered, "stored": stored} {
+			if !reflect.DeepEqual(got.Grants, left) {
+				t.Errorf("%s: %s grants = %v, want %v", how, where, got.Grants, left)
+			}
+			if got.Profile != (Profile{Plan: "free", Seats: 3}) {
+				t.Errorf("%s: %s profile = %+v, want the note gone and the rest kept", how, where, got.Profile)
+			}
+		}
+	}
+
+	doc := seed("patched")
+	answered, err := s.Patch(ctx, doc.ID, func(d *Doc) {
+		delete(d.Grants, "roles")
+		d.Profile.Note = ""
+	})
+	check("Patch", doc.ID, answered, err)
+
+	doc = seed("by field")
+	answered, err = s.PatchFields(ctx, doc.ID, db.Set{"grants": left, "profile": Profile{Plan: "free", Seats: 3}})
+	check("PatchFields", doc.ID, answered, err)
+
+	doc = seed("in bulk")
+	if _, err := s.PatchWhere(ctx, db.M{"name": "in bulk"}, db.Set{"grants": left, "profile": Profile{Plan: "free", Seats: 3}}); err != nil {
+		t.Fatalf("PatchWhere: %v", err)
+	}
+	stored, err := s.Get(ctx, doc.ID)
+	check("PatchWhere", doc.ID, stored, err)
 }
 
 // A field the struct no longer declares must survive an ordinary patch: it is
