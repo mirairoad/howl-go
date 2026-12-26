@@ -2,7 +2,7 @@
 
 A home page, a landing page, pricing, about: pages a stranger opens cold, on a phone, once. Their first paint is the product, so they are worth treating differently from a dashboard somebody keeps open all day. Mark the file:
 
-```go
+```templ
 //howl:public
 
 templ Head() {
