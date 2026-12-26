@@ -393,9 +393,9 @@ type $ITEM struct {
 $FIELDS}
 
 // ---------------------------------------------------------------------------
-// The SSR handoff. Pages take no arguments — the generated route table needs
-// one uniform signature — so their data arrives through the context templ
-// already threads into Render. Set it in Config.Data.
+// The SSR handoff. More than one page reads this store, so what the server had
+// arrives through the context templ already threads into Render. Set it in
+// Config.Data.
 // ---------------------------------------------------------------------------
 
 type $LOWERKey struct{}

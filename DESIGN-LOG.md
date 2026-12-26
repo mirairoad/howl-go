@@ -2629,6 +2629,81 @@ because a file server sends no `X-Howl-Build`. And `/about` redirected to
 `/about/` counts as the page that was asked for: it is shown at `/about` and
 cached, where any other redirect is shown under its own URL and is not.
 
+## Page data, and who draws it
+
+A page took no argument. What it drew, it read from a context that one function in the
+application had filled for every route, and a page nobody had filled it for drew its zero
+values: no error on the server, an empty list on the screen. Drawing a page in the browser
+asked for more of the same. It needed an endpoint that returned the page's data a second
+time, with its own copy of the page's guards, and a branch in the wasm renderer to decode
+it. An application of 57 dashboard pages had done that for none of them.
+
+So a page may name what it draws, `templ Page(d Data)`, and one function returns that type.
+
+**The type is the join.** A loader registered under a path is a second copy of the file tree
+and drifts from it. `app.New` matches the two by the type, and panics on a page with no
+loader. The page is never drawn without its data, so there is no zero value to mistake for
+an answer.
+
+**The browser asks the page's own URL.** `X-Howl-Data` goes beside `X-Partial`, and the
+answer is the loader's return as JSON. The middleware that guards the page has then guarded
+its data, because it is the same request. A server with nothing but HTML to give, for a 404
+or a page of an older build, sends that, and the client uses it.
+
+**The name `Data` is fixed**, because the generator reads templ with a regular expression
+and a page file may hold other exported components with arguments. The price is one `Data` per
+Go package, so one per directory.
+
+**A section is marked on its layout.** `//howl:client` there covers the pages below that
+take their `Data`. The others wait on the server, and `fsroutes` counts them. A page that
+reads `ctx` for something the browser was never sent is drawn wrong there without a word,
+which is the failure this replaced, so converting a section one page at a time had to be safe.
+
+### What it is worth, measured
+
+Two pages of that dashboard, converted, with 100 ms of latency. From click to the new page, on
+a page never opened and not hovered:
+
+| | desktop | CPU 4× slower |
+|---|---|---|
+| as it was: a fragment on click | 131 ms | 205 ms |
+| drawn in the browser, data on click | 134–146 ms | |
+| fragment fetched ahead | 30 ms | 130 ms |
+| data fetched ahead, drawn in the browser | 31 ms | 107 ms |
+
+This was built to make navigation fast by drawing in the browser, and the table says that is
+not what does it. The wait is the request, and a page of fetched data has one either way.
+Fetching ahead removes it, and that needs no wasm. Hence `data-warm`, which is an attribute of
+its own and not a part of client sections.
+
+What drawing in the browser does save, per page: 1.2 KB for 14.8 on the wire, 1.86 ms for
+2.36 on the server, and 150 KB for 463 KB allocated there. The binary is 2.9 MB gzipped with
+those two pages in it, so a visitor is about 210 pages in before the bytes are even; all 57
+pages would make it 5.31 MB, 4.03 with Brotli. So it is off until a section asks, and the
+reason to ask is a page that filters, sorts or edits in place, not one that is read.
+
+`data-warm` is not free either. A menu of 12 pages is 12 renders and about 198 KB, for a
+visitor who may open two of them. That is why it is written on the menu by somebody who knows
+the menu, and why it does nothing under Save-Data.
+
+### What went wrong on the way
+
+- `Config.Bootstrap` was in every document. In the first application it was tried on it held
+  what a visitor had typed into a search box, and a test there that looks for that text in
+  a page found it. Where every client route has a loader, no document carries it now: it
+  comes with each page's data, which is also when it is fresh.
+- A navigation during a round of `data-warm` started a second round beside the first, and
+  two pages were fetched at a time. One flag, and a test that fails without it.
+- `fresh: true` dropped the one URL it was given. A page prefetched less than 15 seconds
+  before a save was then shown as it was before it, with nothing to correct it, and a menu
+  fetched ahead makes that every page. One application had met it already, an Edit link
+  hovered before a save, and kept 40 lines of its own to ask again. A write empties the cache
+  now. The first version fetched the menu again at once, and the same application has a page
+  that asks for itself every two seconds with the same `fresh: true` while a build runs: a
+  round per ask. It waits for five quiet seconds.
+- A loader's "not found" ended its trace span as an error, so every mistyped URL counted as
+  a failure. `ErrNotFound` and `Goto` are answers, and only the rest are errors.
+
 ## 17. Open questions
 
 

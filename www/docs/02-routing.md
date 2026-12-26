@@ -50,7 +50,7 @@ Because the Go toolchain rejects both. See [Toolchain constraints](/docs/constra
 
 ## Components
 
-A route's component is whichever zero-argument `templ Name()` its file declares first, so files sharing a directory just give their components different names. Two names are reserved: `Head` and `Page` behaviour is described in [Rendering](/docs/rendering) and [Lifecycle](/docs/lifecycle).
+A route's component is whichever `templ Name()` or `templ Name(d Data)` its file declares first, so files sharing a directory just give their components different names. `Data` is what the page draws, and one function on the server fetches it. That, and the reserved name `Head`, are described in [Rendering](/docs/rendering) and [Lifecycle](/docs/lifecycle).
 
 ## Layouts
 
@@ -90,6 +90,18 @@ templ Page() { … }
 ```
 
 The browser fetches it before rendering that route and hands the body to the renderer, so a renderer may decode a different type per route. A route that declares none falls back to `Config.ClientData`. Endpoints are fetched once and cached, so several routes naming the same URL cost one request.
+
+A route that takes its own `Data` needs neither: its data comes from its loader. See *Page data* in [Rendering](/docs/rendering).
+
+## Marking a section the browser draws
+
+```templ
+// client/pages/dashboard/layout.templ
+//howl:client
+templ Layout() { … }
+```
+
+Every page below that layout that takes its `Data` is a `.client` route, with nothing in its file name. A page that takes no argument stays on the server, because the browser would have nothing to draw it from, and `fsroutes` prints how many are waiting. The directive on a page file is an error: name that file `*.client.templ`.
 
 ## Caching a public page
 

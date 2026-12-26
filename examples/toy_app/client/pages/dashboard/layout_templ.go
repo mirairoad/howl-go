@@ -13,6 +13,10 @@ import (
 	"github.com/mirairoad/howl-go/examples/toy_app/client/ui"
 )
 
+// The whole section is the browser's: every page under it that takes its Data is
+// drawn there after the first visit, with no .client in its name.
+//howl:client
+
 // layout.templ wraps /dashboard and everything below it. The tab bar is built
 // from the route table, so adding dashboard/reports/index.templ makes a tab
 // appear with no edit here.

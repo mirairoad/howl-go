@@ -1,0 +1,38 @@
+package region
+
+import (
+	"strconv"
+
+	"github.com/mirairoad/howl-go/examples/toy_app/client/store"
+	"github.com/mirairoad/howl-go/examples/toy_app/client/ui"
+)
+
+// Data is what this page draws. A page that names its data cannot be drawn
+// without it: boot/loaders.go has the one function that returns this type, and
+// app.New refuses to start if nothing does.
+type Data struct {
+	Region store.Row `json:"region"`
+	// Rank is its place by throughput, 1 for the busiest, of Of.
+	Rank int `json:"rank"`
+	Of   int `json:"of"`
+}
+
+// Head takes the same argument, so the title can say what the page is about.
+templ Head(d Data) {
+	<title>{ d.Region.Name } — Metrics</title>
+}
+
+// /dashboard/metrics/{region}. dashboard/layout.templ is marked //howl:client,
+// and this page takes its Data, so the browser draws it: a visit fetches the
+// JSON of the struct above from this same URL. The first one, and one before
+// the wasm has arrived, is the server's HTML from the same function.
+//
+// There is no "not found" here. The loader answers that one.
+templ Region(d Data) {
+	<p class="hint"><a href="/dashboard/metrics">← Metrics</a></p>
+	<div class="row">
+		<h2 data-region>{ d.Region.Name }</h2>
+		<span class="pill cold">{ "#" + strconv.Itoa(d.Rank) + " of " + strconv.Itoa(d.Of) }</span>
+	</div>
+	<p class="lede">{ ui.Commas(d.Region.Value) } requests</p>
+}

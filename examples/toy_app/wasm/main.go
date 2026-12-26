@@ -57,11 +57,7 @@ func renderRoute(_ js.Value, args []js.Value) any {
 	if len(args) < 2 {
 		return ""
 	}
-	payload, err := router.DecodeRenderPayload(args[1].String())
-	if err != nil {
-		return "<p class=\"hint\">bad data: " + err.Error() + "</p>"
-	}
-	html, ok, err := render.Page(routes, canonical(args[0].String()), payload)
+	html, ok, err := render.Page(routes, canonical(args[0].String()), args[1].String())
 	if !ok {
 		return ""
 	}

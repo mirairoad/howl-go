@@ -18,6 +18,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -128,8 +130,18 @@ type Config struct {
 	// every navigation: the running version, viewer, permissions or settings.
 	// It runs per request after Data, is serialized into howl-client by the
 	// shell, and is restored by the application's wasm renderer before render.
+	// Where every such page has a loader it is sent with each page's data, and
+	// no document carries it.
 	// Do not put secrets here: the value is sent to the browser.
 	Bootstrap func(ctx context.Context, path string) any
+	// Loaders fetch what the pages with an argument draw, one per Data type.
+	// See Load.
+	Loaders []Loader
+	// Preload says whether this visitor will want the browser's renderer
+	// before they are near a page it draws: somebody signed in, on the home
+	// page. It is megabytes, so nil — and false for everybody else — leaves it
+	// until a page or a link that needs it.
+	Preload func(ctx context.Context) bool
 }
 
 type App struct {
@@ -144,6 +156,12 @@ type App struct {
 	// params maps a route pattern to the names of its {placeholders}, so a
 	// request reads them from the mux instead of re-matching the table.
 	params map[string][]string
+	// loaders is Config.Loaders by the type each returns.
+	loaders map[reflect.Type]Loader
+	// embeds is whether a document carries Config.Bootstrap. Not when every
+	// .client page has a loader: each brings it in its own answer, fresh, and a
+	// document would be sending who is signed in and what they typed for nothing.
+	embeds bool
 	// inlined is each stylesheet as a public page carries it; see styles.go.
 	inlined sync.Map  // name → inlined
 	refused sync.Once // the policy that keeps every sheet a link, said once
@@ -204,10 +222,14 @@ func New(cfg Config) *App {
 			Raw:       router.RawRoutes(cfg.Routes),
 			Data:      cfg.ClientData,
 			Pages:     router.PageData(cfg.Routes),
+			Views:     router.ViewRoutes(cfg.Routes),
 			Live:      liveEndpoint(),
 		},
-		params: params,
-		cache:  pages,
+		params:  params,
+		loaders: loaders(cfg),
+		embeds: len(router.ViewRoutes(cfg.Routes)) == 0 ||
+			slices.ContainsFunc(cfg.Routes, func(rt router.Route) bool { return rt.Client && rt.View == nil }),
+		cache: pages,
 	}
 }
 
@@ -267,9 +289,10 @@ func (a *App) context(ctx context.Context, path string, params map[string]string
 	if a.cfg.Data != nil {
 		ctx = a.cfg.Data(ctx, path)
 	}
-	if a.cfg.Bootstrap != nil {
+	if a.embeds && a.cfg.Bootstrap != nil {
 		client.Bootstrap = a.cfg.Bootstrap(ctx, path)
 	}
+	client.Preload = a.cfg.Preload != nil && a.cfg.Preload(ctx)
 	ctx = router.WithClient(ctx, client)
 	return ctx
 }
@@ -362,6 +385,8 @@ func (a *App) render(w http.ResponseWriter, r *http.Request, rt router.Route, c 
 	span.Set("howl.route", name)
 	span.Set("howl.client", rt.Client)
 	switch {
+	case wantsData(r, rt):
+		span.Set("howl.mode", "data")
 	case IsPartial(r):
 		span.Set("howl.mode", "fragment")
 	case rt.Raw:
@@ -374,6 +399,28 @@ func (a *App) render(w http.ResponseWriter, r *http.Request, rt router.Route, c 
 	ctx = router.WithStatus(a.context(ctx, Canonical(r.URL.Path), a.pathValues(rt.Pattern, r)), status)
 	if rt.Public {
 		ctx = a.withStyles(ctx, rt, w.Header())
+	}
+	if rt.View != nil {
+		data, err := a.loaders[rt.View.Type].load(r.WithContext(ctx))
+		if err != nil {
+			a.answer(w, r, span, err)
+			return
+		}
+		if wantsData(r, rt) {
+			var shared any
+			if a.cfg.Bootstrap != nil {
+				shared = a.cfg.Bootstrap(ctx, r.URL.Path)
+			}
+			n, err := a.sendData(w, r, shared, data)
+			span.Set("howl.bytes", n)
+			span.End(err)
+			if err != nil {
+				a.fail(w, r, err)
+			}
+			return
+		}
+		rt, ctx = rt.With(ctx, data)
+		c = rt.Component()
 	}
 
 	body := getBuf()
@@ -474,10 +521,10 @@ func (a *App) Mux() *http.ServeMux {
 
 	for _, rt := range a.cfg.Routes {
 		var h http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			a.Render(w, r, rt, rt.Component())
+			a.Render(w, r, rt, rt.Component()) // composed again, with its data, for a page that has a loader
 		})
 		if rt.Cache > 0 {
-			h = mw.Cache{Store: a.cache, TTL: rt.Cache, Key: a.pageKey, Vary: []string{"X-Partial"}}.Handler(h)
+			h = mw.Cache{Store: a.cache, TTL: rt.Cache, Key: a.pageKey, Vary: []string{"X-Partial", HeaderData}}.Handler(h)
 		}
 		if rt.Pattern == "/" {
 			// "GET /" is ServeMux's catch-all; "{$}" matches only the root so
@@ -498,14 +545,16 @@ func (a *App) Mux() *http.ServeMux {
 	// rather than at the request. Owning every method also means a POST to a
 	// path that does not exist gets the application's 404 rather than a bare
 	// 405 from the mux.
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if a.cfg.NotFound == nil {
-			http.Error(w, "404 "+r.URL.Path, http.StatusNotFound)
-			return
-		}
-		a.render(w, r, router.Route{Label: "404"}, a.cfg.NotFound(r.URL.Path), http.StatusNotFound)
-	})
+	mux.HandleFunc("/", a.notFound)
 	return mux
+}
+
+func (a *App) notFound(w http.ResponseWriter, r *http.Request) {
+	if a.cfg.NotFound == nil {
+		http.Error(w, "404 "+r.URL.Path, http.StatusNotFound)
+		return
+	}
+	a.render(w, r, router.Route{Label: "404"}, a.cfg.NotFound(r.URL.Path), http.StatusNotFound)
 }
 
 // trimSlash redirects a page's slashed spelling to its canonical one. A
@@ -727,6 +776,17 @@ func (a *App) Export(dir string) error {
 		ctx := router.WithAssets(a.context(context.Background(), rt.Pattern, nil), asset)
 		if rt.Public {
 			ctx = a.withStyles(ctx, rt, nil)
+		}
+		if rt.View != nil {
+			r, err := http.NewRequestWithContext(ctx, http.MethodGet, rt.Pattern, nil)
+			if err != nil {
+				return err
+			}
+			data, err := a.loaders[rt.View.Type].load(r)
+			if err != nil {
+				return fmt.Errorf("load %s: %w", rt.Pattern, err)
+			}
+			rt, ctx = rt.With(ctx, data)
 		}
 		title, head := rt.HeadParts(ctx, rt.Label)
 		if rt.Raw {

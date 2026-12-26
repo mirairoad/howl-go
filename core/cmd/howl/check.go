@@ -135,6 +135,25 @@ func runCheck(root string, build bool) checkResult {
 	return result
 }
 
+// inClientSection is a page that takes its Data, under a layout marked
+// //howl:client: the browser draws it with no .client in its name. fsroutes
+// leaves one that takes nothing to the server, and one with no layout chain.
+func inClientSection(f sourceFile, byDir map[string][]sourceFile) bool {
+	base := path.Base(f.Rel)
+	if !strings.HasSuffix(base, ".templ") || strings.HasSuffix(base, ".component.templ") ||
+		strings.Contains(base, ".bare.") || strings.Contains(base, ".raw.") || !viewPageRe.Match(f.Body) {
+		return false
+	}
+	for dir := path.Dir(f.Rel); dir != "." && dir != "/"; dir = path.Dir(dir) {
+		for _, l := range byDir[dir] {
+			if path.Base(l.Rel) == "layout.templ" && clientSectionRe.Match(l.Body) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Client-renderable templates run in two different Go binaries. A package
 // global therefore means two different values even when both builds compile:
 // build.Tag(), time.Now(), environment-backed config and session singletons all
@@ -158,10 +177,17 @@ func lintClientRenderSafety(root string, files []sourceFile) []Diagnostic {
 			dir = ""
 		}
 		byDir[dir] = append(byDir[dir], f)
-		if strings.HasSuffix(f.Rel, ".client.templ") {
-			clientDirs[dir] = true
-			clientFiles = append(clientFiles, f.Rel)
+	}
+	for _, f := range files {
+		if !strings.HasSuffix(f.Rel, ".client.templ") && !inClientSection(f, byDir) {
+			continue
 		}
+		dir := path.Dir(f.Rel)
+		if dir == "." {
+			dir = ""
+		}
+		clientDirs[dir] = true
+		clientFiles = append(clientFiles, f.Rel)
 	}
 	// A layout is part of the render surface when a client route is below its
 	// directory. Its whole package is linked into the wasm route table.
@@ -319,6 +345,8 @@ var (
 	// segment of every import path. Other server-only packages can opt into the
 	// exact //howl:server marker checked above.
 	suspiciousClientImportRe = regexp.MustCompile(`/internal/(build|config|auth|session)$`)
+	clientSectionRe          = regexp.MustCompile(`(?m)^//howl:client\s*$`)
+	viewPageRe               = regexp.MustCompile(`(?m)^templ\s+[A-Z]\w*\s*\(\s*\w+\s+Data\s*\)`)
 	serverDirectiveRe        = regexp.MustCompile(`//howl:server`)
 )
 
@@ -846,7 +874,7 @@ func lintComponents(root string, files []sourceFile) []Diagnostic {
 			out = append(out, Diagnostic{
 				File: f.Rel, Line: line, Rule: "component-arity", Level: "error",
 				Message: fmt.Sprintf("%s takes %s, called with %d", qualified, plural(want, "argument"), got),
-				Fix:     "pages take no arguments — everything reaches them through ctx; shared components declare theirs",
+				Fix:     "a page takes nothing or its own Data; shared components declare what they take",
 			})
 		}
 	}

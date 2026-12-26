@@ -377,7 +377,8 @@ signal.Effect(func() {
 
 - A link is a link. `app.js` intercepts it, fetches the fragment or renders it locally, swaps `#outlet`, runs `Unmount` then `Mount`.
 - Programmatic: `dom.Navigate("/path")`, `dom.Navigate("/", dom.Replace())`. `dom.Prefetch` warms one.
-- After a write on the current page, the store already repainted; there is nothing to navigate to. If the page is server-rendered only, `howl.navigate(url, {fresh: true})` from JS re-fetches past the prefetch cache.
+- `data-warm` on a menu or a table's body fetches the pages behind its links while the tab is idle, so a tap opens them as fast as a hovered click. Each is a server render: for a dashboard, never a public page.
+- After a write on the current page, the store already repainted; there is nothing to navigate to. If the page is server-rendered only, `howl.navigate(url, {fresh: true})` from JS re-fetches it, and drops every other page fetched before the write.
 - Anything outside `#outlet` survives navigation. Anything inside is replaced, and its page's scope is disposed.
 - Active links are the client's: `.active` + `aria-current` by `router.Under`'s rule (the path and everything below), or by `router.Current`'s with `data-active="exact"` — a tab bar. Use the same rule on the server side of that link, or the first paint changes under the user.
 - A deploy while the tab is open: the next navigation after the server's build id changes is a full load. Nothing to do.

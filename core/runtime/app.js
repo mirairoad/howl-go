@@ -71,6 +71,8 @@ const CONFIG = (() => {
     return {
       wasm: c.wasm || [],
       raw: c.raw || [],
+      views: c.views || [],
+      preload: Boolean(c.preload),
       data: c.data || null,
       pages: c.pages || null,
       bootstrap: c.bootstrap ?? null,
@@ -210,7 +212,7 @@ function fetchData(url) {
 // warmData starts a route's data fetch without waiting for it — hover and
 // focus fire well before the click, so the render usually finds it resolved.
 const warmData = (url) => {
-  if (wasmCandidate(url)) fetchData(dataURLFor(canonical(url)));
+  if (isLocal(url)) fetchData(dataURLFor(canonical(url)));
 };
 
 const canonical = (u) => (u.length > 1 && u.endsWith("/") ? u.slice(0, -1) : u);
@@ -239,10 +241,12 @@ function loadWasm() {
     // endpoints are fetched when their route is first wanted.
     if (CONFIG.data) await fetchData(CONFIG.data);
     wasmReady = true;
+    idle(warmNext);
     return performance.now() - t0;
   })().catch((e) => {
     wasmPromise = null; // fall back to server fragments
     console.warn("wasm renderer unavailable:", e);
+    idle(warmNext); // as markup, then
     return null;
   });
   return wasmPromise;
@@ -250,6 +254,16 @@ function loadWasm() {
 
 // Warm the renderer as soon as the user is anywhere near the app section.
 const wasmCandidate = (u) => WASM_ROUTES.some((p) => patternMatches(p, u));
+
+// A page with a loader. What it draws is at its own URL, so going there is a
+// request like any other, prefetched, cached and revalidated as one; only what
+// comes back is its data, and the fragment is made here. The server decides:
+// a redirect is still a redirect, and one that has only HTML to give sends it.
+const isView = (u) => CONFIG.views.some((p) => patternMatches(p, canonical(new URL(u, location.origin).pathname)));
+const canDraw = (u) => wasmReady && isView(u);
+// Everything a page needs is already in the tab: no request at all.
+const isLocal = (u) => wasmCandidate(u) && !isView(u);
+const isData = (res) => /^application\/json/i.test(res.headers.get("Content-Type") || "");
 
 async function renderLocally(url) {
   if (!wasmReady || typeof howlRender !== "function") return null;
@@ -290,6 +304,28 @@ function headerTitle(res) {
 const CACHE = new Map(); // url -> {html, title}
 const INFLIGHT = new Map();
 const FRESH_MS = 15000;
+
+// Every page fetched before a write describes the state before it, and not only
+// the page the write was about: a new client is on the clients' list, in the
+// overview's count and in two menus. A request still on its way was drawn
+// before it too, so it may finish and is not kept.
+//
+// The links in [data-warm] are fetched again, once it has been quiet for
+// REWARM_MS: three saves in a row are one round, and a page that asks for
+// itself every two seconds while a build runs is none.
+const REWARM_MS = 5000;
+let writes = 0;
+let rewarm = null;
+function forget() {
+  writes++;
+  CACHE.clear();
+  INFLIGHT.clear();
+  clearTimeout(rewarm);
+  rewarm = setTimeout(() => {
+    WARM.clear();
+    idle(warmNext);
+  }, REWARM_MS);
+}
 
 // Stylesheets already asked for, by href — a preload is pointless twice and a
 // second <link rel=preload> for a sheet the document already has is noise in
@@ -371,7 +407,9 @@ function fragmentIn(html) {
 // shown under the URL in the link, and cached.
 function prefetch(url) {
   if (CACHE.has(url) || INFLIGHT.has(url)) return INFLIGHT.get(url);
-  const p = fetch(url, traced({ headers: { "X-Partial": "1" }, credentials: "same-origin" }))
+  const headers = { "X-Partial": "1", ...(canDraw(url) && { "X-Howl-Data": "1" }) };
+  const before = writes;
+  const p = fetch(url, traced({ headers, credentials: "same-origin" }))
     .then(async (res) => {
       checkBuild(res);
       const leave = res.headers.get("X-Howl-Location");
@@ -379,11 +417,12 @@ function prefetch(url) {
       const landed = res.redirected ? res.url : url;
       const to = new URL(landed, location.href);
       if (res.redirected) {
-        const html = /^text\/html/i.test(res.headers.get("Content-Type") || "");
+        const html = isData(res) || /^text\/html/i.test(res.headers.get("Content-Type") || "");
         if (to.origin !== location.origin || !html) return { location: landed };
       }
       let html = await res.text();
-      const whole = isDocument(html);
+      if (isData(res) && canDraw(to.href)) html = howlRender(canonical(to.pathname), html) || null;
+      const whole = html !== null && isDocument(html);
       // A file server's 404 page is one of ours too, and is loaded: the status
       // belongs to the document, and to whoever is reading the console.
       if (whole) html = res.ok ? fragmentIn(html) : null;
@@ -392,12 +431,12 @@ function prefetch(url) {
       const asked = new URL(url, location.href);
       const slash = whole && to.pathname === asked.pathname + "/" && to.search === asked.search;
       if (res.redirected && !slash) return { url: to.pathname + to.search, ...entry };
-      CACHE.set(url, entry);
+      if (before === writes) CACHE.set(url, entry);
       warmStyles(entry.html);
       return entry;
     })
     .catch(() => null)
-    .finally(() => INFLIGHT.delete(url));
+    .finally(() => INFLIGHT.get(url) === p && INFLIGHT.delete(url));
   INFLIGHT.set(url, p);
   return p;
 }
@@ -432,7 +471,7 @@ const intended = (url) =>
 // the first visit to every data-bearing client route paid the RTT hover was
 // meant to hide; test/browser/wasm.test.mjs holds the line now.
 const shouldPrefetch = (url) =>
-  intended(url) && !(wasmReady && wasmCandidate(new URL(url, location.origin).pathname));
+  intended(url) && !(wasmReady && isLocal(new URL(url, location.origin).pathname));
 
 // ---------------------------------------------------------------------------
 // Intent detection, modelled on Turbo Drive.
@@ -503,16 +542,49 @@ for (const ev of ["focusin", "pointerdown", "touchstart"]) {
 
 // Deliberately NOT warming every nav link on load: that turns one visit into
 // N server renders for pages the user may never open. Hover/focus/touchstart
-// fire 200-800ms before the click, which is already more than an RTT.
+// fire 200-800ms before the click, which is already more than an RTT. The one
+// exception is warmNext, and only where the application asks for it.
 // NB: requestIdleCallback's 2nd arg is IdleRequestOptions, not a delay — and it
 // must stay bound to window. Getting this wrong throws at module top level and
 // silently disables the whole router.
 const idle = (fn) => (window.requestIdleCallback ? window.requestIdleCallback(() => fn()) : setTimeout(fn, 1));
 
+// A finger does not hover, so on a phone the first visit to every page waited
+// for the server. The pages behind a link inside [data-warm] are fetched before
+// anybody presses it: one at a time, while the tab is idle, each once. They are
+// then in CACHE and as fresh as anything in it. It is the application that says
+// where, because it is the application's server that draws them: a menu, the
+// rows of a table, and not every link there is.
+//
+// Not in a tab nobody is looking at. A change is heard by every tab there is,
+// and one save would have each of them ask for a whole menu.
+const WARM = new Set();
+let warming = false; // every navigation asks; the round already going answers
+function warmNext() {
+  if (warming || document.hidden || frugal()) return;
+  for (const a of document.querySelectorAll("[data-warm] a[href], a[data-warm][href]")) {
+    const url = spaTarget(a);
+    if (!shouldPrefetch(url) || WARM.has(url) || CACHE.has(url)) continue;
+    // The renderer is on its way, and as data this page is a twelfth of the
+    // size: 1.2 KB where its markup was 14.8. loadWasm calls again.
+    if (wasmPromise && !wasmReady && wasmCandidate(new URL(url, location.origin).pathname)) continue;
+    WARM.add(url);
+    warming = true;
+    Promise.resolve(prefetch(url)).finally(() => {
+      warming = false;
+      idle(warmNext);
+    });
+    return;
+  }
+}
+
+document.addEventListener("visibilitychange", () => idle(warmNext));
+
 // Pull the WASM renderer down only for users heading into /fast — it is far too
 // big to put on the critical path of a content page.
 idle(() => {
-  if (wasmCandidate(location.pathname)) loadWasm();
+  if (CONFIG.preload || wasmCandidate(location.pathname)) loadWasm();
+  warmNext();
 });
 document.addEventListener("pointerover", (e) => {
   const a = e.target.closest?.("a[href]");
@@ -857,6 +929,7 @@ function applyFragment(url, entry, push, restore, transition, replace, hash = ""
     // callback, so scrolling outside it targets the old, possibly shorter DOM
     // and the browser clamps the offset to 0.
     scrollIn(restore, hash);
+    idle(warmNext); // links this page brought with it
   };
   runTransition(transition, swap);
   if (entry.title && !/<title/i.test(entry.html)) document.title = entry.title;
@@ -879,7 +952,7 @@ async function navigate(to, { push = true, restore = null, transition = null, re
   // and the cached fragment is by definition the state before the change. An
   // application doing form -> endpoint -> re-render sees its own writes vanish
   // for fifteen seconds and then appear.
-  if (fresh) CACHE.delete(url);
+  if (fresh) forget();
   // The tab has outlived its build: a swap would render the new server's
   // fragment with the old wasm, app.js and config. Load the document instead.
   if (stale) {
@@ -900,7 +973,7 @@ async function navigate(to, { push = true, restore = null, transition = null, re
 
   // Local render: the component runs in the browser. Zero bytes, zero RTT, and
   // unlike the prefetch cache this works for routes never visited before.
-  if (wasmCandidate(url)) {
+  if (isLocal(url)) {
     const local = await renderLocally(url);
     if (seq !== mine) return; // a newer navigation won the race
     if (local) {
@@ -918,6 +991,9 @@ async function navigate(to, { push = true, restore = null, transition = null, re
     loadWasm();
     warmData(url);
   }
+
+  // This visit is the server's if the renderer is not here yet; the next is not.
+  if (isView(url)) loadWasm();
 
   // Cache hit: render now, no network on the critical path.
   const hit = CACHE.get(url);
@@ -1259,6 +1335,7 @@ function syncProps(old, incoming) {
 //
 //   howl.navigate("/dashboard", { replace: true })
 //   howl.prefetch("/reports/2024")
+//   howl.forget()                              // something changed elsewhere
 //   howl.island("counter", (el, props) => { … })
 // ---------------------------------------------------------------------------
 
@@ -1277,6 +1354,9 @@ globalThis.howl = {
   prefetch(url) {
     prefetch(String(url));
   },
+  // What a fresh navigation does by itself, for a change nobody navigates
+  // after: a socket says somebody else saved.
+  forget,
   island: register,
   hydrate,
   // The current navigation's traceparent, for a fetch made from Go: core/dom

@@ -10,7 +10,7 @@ The delay is the whole point. Firing on the first `pointerover` means a mouse cr
 
 > Measured: a fast sweep across every nav link produces **0** fetches. Lingering 400 ms on one produces exactly **1**.
 
-Nothing is warmed on page load. Prefetching is skipped under `navigator.connection.saveData` or a 2G `effectiveType`, and per link with `data-no-prefetch`.
+Nothing is warmed on page load unless you ask, below. Prefetching is skipped under `navigator.connection.saveData` or a 2G `effectiveType`, and per link with `data-no-prefetch`.
 
 ## Navigating from code
 
@@ -116,6 +116,33 @@ Firefox has no View Transitions API; it swaps instantly and everything else beha
 ## Progress
 
 A bar appears only after 500 ms. One that flashes on every fast navigation reads as jank; one that never appears makes a slow link feel broken.
+
+## Fetching a menu ahead
+
+A finger does not hover, so on a phone the first visit to every page waits for the server. Put `data-warm` on a link, or on whatever holds the links a person is about to use:
+
+```templ
+<nav data-warm>
+	<a href="/dashboard/clients">Clients</a>
+	<a href="/dashboard/invoices">Invoices</a>
+</nav>
+```
+
+The pages behind them are fetched while the tab is idle and on screen, one at a time, once each per tab, and not under `saveData` or on 2G. The links a new page brings are fetched too.
+
+> Measured on a real dashboard with 100 ms of latency: a page nobody had hovered opens in **30 ms** instead of 131.
+
+Each link is a page the server renders whether or not it is opened, 12 of them about 198 KB gzipped. So put it on a dashboard's menu or the rows of a table, not on a public page. What it fetched is cached like any other prefetch: shown as it is for 15 seconds, and after that shown and checked again.
+
+## After a write
+
+```js
+howl.navigate(url, { fresh: true });
+```
+
+Everything fetched before the write is dropped, whichever page it was, since a new client is on the list, in a count on the overview and in a menu. The next page anyone opens is asked of the server, and the `data-warm` links are fetched again once five seconds have passed without another write.
+
+`howl.forget()` does the same without going anywhere. Call it when the tab only hears that something changed, over a socket or SSE.
 
 ## Prefetching is not precompiling
 
