@@ -38,7 +38,7 @@
 //
 //	GET /dashboard/{id}                 the request; otelhttp's, named by the route once the route is known
 //	├─ guard.session                    a guard wrapped in mw.Named, to the point it handed over
-//	├─ howl.render /dashboard/{id}      the page and its layouts; howl.mode=document|fragment|raw, howl.bytes
+//	├─ howl.render /dashboard/{id}      the page and its layouts; howl.mode=document|fragment|data|raw, howl.bytes
 //	│  └─ db.get users                  a document read the page made; db.collection.name, db.operation.name
 //	└─ api Metrics                      an endpoint; howl.endpoint, and howl.api.stage on failure
 //	   └─ db.find orders

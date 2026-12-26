@@ -42,16 +42,17 @@
 //
 // Two reserved names may sit alongside the page component in the same file:
 //
-//	templ Head()    merged into the document <head> — title, meta, link
+//	templ Head()    merged into the document <head> — title, meta, link; or Head(d Data)
 //	func Mount()    runs in the browser after this page's first paint
 //	func Unmount()  runs just before this page's markup is replaced
 //
 // Mount takes no arguments and touches the DOM through client/dom, so the file
 // needs no build tag and still compiles for the server.
 //
-// A route's component is whichever zero-argument `templ Name()` (other than the
-// reserved Head) its file declares first, so files sharing a directory (and therefore a Go package)
-// just give their components different names. Per-route metadata rides on
+// A route's component is whichever `templ Name()` or `templ Name(d Data)` (other
+// than the reserved Head) its file declares first, so files sharing a directory
+// (and therefore a Go package) just give their components different names. Data
+// is the page's own type, filled by a loader: see router.View. Per-route metadata rides on
 // directive comments rather than consts, for the same reason: two `const Title`
 // in one package would not compile.
 //
@@ -95,15 +96,20 @@ type route struct {
 	File      string        // relative to pagesDir, for logging
 	Dir       string        // directory relative to pagesDir; "" for root
 	Component string        // the templ func declared in that file
+	View      bool          // that func takes the page's Data
+	HeadView  bool          // and so does Head
+	Waiting   bool          // in a client section, but its data is not a Data yet
 	Alias     string        // import alias; "" when it lives in the root package
 	Import    string
 	Layouts   []string
 }
 
 var (
-	pkgRe     = regexp.MustCompile(`(?m)^package\s+([A-Za-z_]\w*)`)
-	compRe    = regexp.MustCompile(`(?m)^templ\s+([A-Z]\w*)\s*\(\s*\)\s*\{`)
-	headRe    = regexp.MustCompile(`(?m)^templ\s+Head\s*\(\s*\)\s*\{`)
+	pkgRe = regexp.MustCompile(`(?m)^package\s+([A-Za-z_]\w*)`)
+	// A page takes nothing, or its own Data and nothing else: that name is what
+	// tells a page from a component somebody exported beside it.
+	compRe    = regexp.MustCompile(`(?m)^templ\s+([A-Z]\w*)\s*\(\s*(\w+\s+Data)?\s*\)\s*\{`)
+	headRe    = regexp.MustCompile(`(?m)^templ\s+Head\s*\(\s*(\w+\s+Data)?\s*\)\s*\{`)
 	mountRe   = regexp.MustCompile(`(?m)^func\s+Mount\s*\(\s*\)\s*\{`)
 	unmountRe = regexp.MustCompile(`(?m)^func\s+Unmount\s*\(\s*\)\s*\{`)
 	// Directives attach to the file, not to a Go symbol, so several routes can
@@ -118,6 +124,8 @@ var (
 	// here rather than at startup so "30 s" is a build error, not a panic in
 	// production.
 	cacheRe = regexp.MustCompile(`(?m)^//howl:cache\s+(\S+)\s*$`)
+	// On a layout: every page below it is drawn in the browser after the first.
+	clientRe = regexp.MustCompile(`(?m)^//howl:client\s*$`)
 	// A page whose first paint matters more than its second navigation. The
 	// argument is captured only to be refused: `//howl:public 30s` is somebody
 	// expecting a cache, and matching nothing would leave the page unmarked.
@@ -168,6 +176,15 @@ func main() {
 	}
 	fmt.Printf("%d routes -> %s\n", len(routes), out)
 	fmt.Printf("%d with markup for the browser -> %s\n", clientRoutes(routes), wasmOut)
+	waiting := 0
+	for _, r := range routes {
+		if r.Waiting {
+			waiting++
+		}
+	}
+	if waiting > 0 {
+		fmt.Printf("%d in a client section stay on the server until they take their Data as an argument\n", waiting)
+	}
 }
 
 // wasmFile names the browser's table after the server's:
@@ -238,15 +255,15 @@ func crawl(pagesDir, modulePath string) ([]route, string, error) {
 		}
 
 		// Head is a reserved component name, so it never becomes the page.
-		comp := ""
+		comp, view := "", false
 		for _, m := range compRe.FindAllSubmatch(src, -1) {
 			if string(m[1]) != "Head" {
-				comp = string(m[1])
+				comp, view = string(m[1]), len(m[2]) > 0
 				break
 			}
 		}
 		if comp == "" {
-			return fmt.Errorf("%s: no zero-argument `templ Name()` found (Head is reserved)", path)
+			return fmt.Errorf("%s: no `templ Name()` or `templ Name(d Data)` found (Head is reserved)", path)
 		}
 
 		relFile, _ := filepath.Rel(pagesDir, path)
@@ -276,10 +293,19 @@ func crawl(pagesDir, modulePath string) ([]route, string, error) {
 		if public != nil && mods["raw"] {
 			return fmt.Errorf("%s: a .raw page has no shell, so //howl:public has no stylesheet or <head> to act on", path)
 		}
+		if clientRe.Match(src) {
+			return fmt.Errorf("%s: //howl:client marks a section, on its %s; for one page, name the file %s.client.templ", path, layoutFile, base)
+		}
+		head := headRe.FindSubmatch(src)
+		headView := head != nil && len(head[1]) > 0
+		if headView && !view {
+			return fmt.Errorf("%s: Head takes the page's Data and the page, %s, does not", path, comp)
+		}
 		r := route{
 			Pattern:   pat,
 			Label:     label(rel, stem),
-			Head:      headRe.Match(src),
+			Head:      head != nil,
+			HeadView:  headView,
 			Mount:     mountRe.Match(src),
 			Unmount:   unmountRe.Match(src),
 			Client:    mods["client"],
@@ -291,6 +317,7 @@ func crawl(pagesDir, modulePath string) ([]route, string, error) {
 			File:      relFile,
 			Dir:       rel,
 			Component: comp,
+			View:      view,
 			Import:    modulePath,
 		}
 		if rel != "" {
@@ -341,7 +368,13 @@ func crawl(pagesDir, modulePath string) ([]route, string, error) {
 		}
 		var chain []string
 		for dir := r.Dir; ; {
-			if _, err := os.Stat(filepath.Join(pagesDir, dir, layoutFile)); err == nil {
+			if src, err := os.ReadFile(filepath.Join(pagesDir, dir, layoutFile)); err == nil {
+				// A page that still reads its data from ctx would be drawn
+				// empty in the browser, silently, so it stays the server's
+				// until it names its Data.
+				if clientRe.Match(src) && !r.Client {
+					routes[i].Client, routes[i].Waiting = r.View, !r.View
+				}
 				qual := "Layout"
 				if dir != "" {
 					a, ok := aliases[modulePath+"/"+filepath.ToSlash(dir)]
@@ -490,6 +523,13 @@ func render(routes []route, rootPkg, pagesDir, routerPkg string, wasm bool) ([]b
 		out.mount, out.unmount = qual("Mount", r.Mount), qual("Unmount", r.Unmount)
 		if markup {
 			out.page, out.head = qual(r.Component, true), qual("Head", r.Head)
+			if r.View {
+				args := out.page
+				if r.HeadView {
+					args, out.head = args+", "+out.head, "nil"
+				}
+				out.page = "nil, View: router.ViewOf(" + args + ")"
+			}
 			if len(r.Layouts) > 0 {
 				out.layouts = "[]router.Wrapper{" + strings.Join(r.Layouts, ", ") + "}"
 				// A layout lives in an ancestor's package, which may be one no

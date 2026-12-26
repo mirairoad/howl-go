@@ -265,7 +265,7 @@ buffer. That is why every mode below coexists with no branching in components:
 | fragment API | `TodoItem(t).Render(ctx, w)` | one `<li>` |
 | **wasm** | `route.Component().Render(ctx, &sb)` | HTML, in the browser |
 
-## Client (`core/runtime/app.js`, 8.5 KB gzipped as served)
+## Client (`core/runtime/app.js`, 8.8 KB gzipped as served)
 
 - **Router** — intercepts same-origin `<a>` clicks, swaps `#outlet.innerHTML`,
   `pushState`. Any failure degrades to `location.href`, i.e. a plain MPA.
@@ -284,7 +284,8 @@ buffer. That is why every mode below coexists with no branching in components:
   link you must *intercept*, and one shared helper returning null skips
   `preventDefault()` — the browser does a full page load and the SPA behaviour
   silently vanishes on exactly the routes you optimised.
-- **Prefetch on intent, Turbo Drive style.** Nothing is warmed on load. Hover
+- **Prefetch on intent, Turbo Drive style.** Nothing is warmed on load, unless a
+  menu or a table asks for its links with `data-warm`. Hover
   arms a **100 ms timer** and cancels it on `pointerleave`; keyboard focus and
   `pointerdown` fire immediately, since those are already commitment. The delay
   is the point: firing on the first `pointerover` means a mouse crossing a

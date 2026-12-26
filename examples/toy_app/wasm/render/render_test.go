@@ -3,12 +3,14 @@ package render
 import (
 	"context"
 	"encoding/json"
+	"html"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/mirairoad/howl-go/core/app"
 	"github.com/mirairoad/howl-go/core/router"
 	"github.com/mirairoad/howl-go/examples/toy_app/boot"
 	"github.com/mirairoad/howl-go/examples/toy_app/client/pages"
@@ -32,7 +34,7 @@ func TestClientRoutesRenderTheSameLocallyAsOnTheServer(t *testing.T) {
 
 	tested := 0
 	for _, rt := range routes {
-		if !rt.Client {
+		if !rt.Client || rt.View != nil { // a page with a loader has a test of its own, below
 			continue
 		}
 		if strings.Contains(rt.Pattern, "{") {
@@ -45,7 +47,7 @@ func TestClientRoutesRenderTheSameLocallyAsOnTheServer(t *testing.T) {
 		// installs, then Config.Data, then the fragment the X-Partial branch writes.
 		ctx := router.WithParams(router.WithCurrent(router.WithRoutes(context.Background(), routes), path), nil)
 		ctx = boot.Data(ctx, path)
-		want, _, err := Fragment(rt, ctx)
+		want, err := fragment(rt, ctx)
 		if err != nil {
 			t.Fatalf("%s: server render: %v", path, err)
 		}
@@ -61,7 +63,7 @@ func TestClientRoutesRenderTheSameLocallyAsOnTheServer(t *testing.T) {
 		if own, ok := client.Pages[rt.Pattern]; ok {
 			endpoint = own
 		}
-		payload := router.RenderPayload{Bootstrap: bootstrap, RouteData: get(t, h, endpoint)}
+		payload := `{"bootstrap":` + string(bootstrap) + `,"routeData":` + string(get(t, h, endpoint)) + `}`
 		got, ok, err := Page(routes, path, payload)
 		if !ok || err != nil {
 			t.Fatalf("%s: local render: ok=%v err=%v", path, ok, err)
@@ -72,9 +74,7 @@ func TestClientRoutesRenderTheSameLocallyAsOnTheServer(t *testing.T) {
 
 		// The zero-value guard: nothing installed, nothing shown. If this render
 		// equals the real one, the route's content is not coming from the payload.
-		empty, _, err := Page(routes, path, router.RenderPayload{
-			Bootstrap: json.RawMessage("{}"), RouteData: json.RawMessage("{}"),
-		})
+		empty, _, err := Page(routes, path, `{"bootstrap":{},"routeData":{}}`)
 		if err != nil {
 			t.Fatalf("%s: render with an empty payload: %v", path, err)
 		}
@@ -87,12 +87,56 @@ func TestClientRoutesRenderTheSameLocallyAsOnTheServer(t *testing.T) {
 	}
 }
 
+// A page that takes its Data is asked for at its own URL, and what comes back is
+// the payload: no endpoint to name, no type to pick here. What the browser draws
+// from it is the server's fragment.
+func TestAPageWithALoaderIsDrawnFromItsOwnURL(t *testing.T) {
+	routes := pages.FsClientRoutes()
+	_, h := boot.New()
+	ask := func(path string, headers ...string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		for _, name := range headers {
+			r.Header.Set(name, "1")
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		return rec
+	}
+	const path = "/dashboard/metrics/sydney"
+	want := ask(path, "X-Partial").Body.String()
+	got, ok, err := Page(routes, path, ask(path, "X-Partial", app.HeaderData).Body.String())
+	if !ok || err != nil {
+		t.Fatalf("ok=%v err=%v", ok, err)
+	}
+	if got != want {
+		t.Errorf("--- server\n%s\n--- browser\n%s", want, got)
+	}
+	for _, part := range []string{"<title>sydney — Metrics</title>", "48,210", "#2 of"} {
+		if !strings.Contains(got, part) {
+			t.Errorf("no %q in\n%s", part, got)
+		}
+	}
+	if rec := ask("/dashboard/metrics/atlantis", "X-Partial", app.HeaderData); rec.Code != http.StatusNotFound {
+		t.Errorf("a region that is not there: %d", rec.Code)
+	}
+}
+
+// fragment is what the server writes for an X-Partial request to a page that
+// takes no Data, from a ctx the test holds.
+func fragment(rt router.Route, ctx context.Context) (string, error) {
+	var sb strings.Builder
+	title, head := rt.HeadParts(ctx, rt.Label)
+	sb.WriteString("<template data-head><title>" + html.EscapeString(title) + "</title>" + head + "</template>")
+	err := rt.Component().Render(ctx, &sb)
+	return sb.String(), err
+}
+
 // A route the wasm build does not own is declined, not rendered: the client
 // then asks the server, which is the only party that can 404 it.
 func TestNonClientRouteIsDeclined(t *testing.T) {
 	routes := pages.FsClientRoutes()
 	for _, path := range []string{"/", "/todos", "/no/such/route"} {
-		html, ok, err := Page(routes, path, router.RenderPayload{})
+		html, ok, err := Page(routes, path, "{}")
 		if ok || err != nil || html != "" {
 			t.Errorf("%s: ok=%v err=%v html=%q; want declined", path, ok, err, html)
 		}

@@ -47,8 +47,9 @@ type Meta struct {
 	Region     string `json:"region"`
 }
 
-// Pages take no arguments — the route table needs one uniform signature — so
-// their data arrives through the context templ already threads into Render.
+// What more than one page draws arrives through the context templ already
+// threads into Render. What one page draws is its Data argument, and a loader's:
+// see dashboard/metrics/region.dyn.
 type ctxKey int
 
 const (

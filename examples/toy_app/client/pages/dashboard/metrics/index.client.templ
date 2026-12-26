@@ -40,7 +40,7 @@ templ Page() {
 		<tbody data-rows>
 			for _, r := range store.MetricsFrom(ctx).Rows {
 				<tr data-name={ r.Name } data-value={ fmt.Sprint(r.Value) }>
-					<td>{ r.Name }</td>
+					<td><a href={ templ.SafeURL("/dashboard/metrics/" + r.Name) }>{ r.Name }</a></td>
 					<td class="num">{ ui.Commas(r.Value) }</td>
 				</tr>
 			}

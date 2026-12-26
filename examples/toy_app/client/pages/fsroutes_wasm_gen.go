@@ -12,6 +12,7 @@ import (
 	"github.com/mirairoad/howl-go/core/router"
 	p2 "github.com/mirairoad/howl-go/examples/toy_app/client/pages/dashboard"
 	p3 "github.com/mirairoad/howl-go/examples/toy_app/client/pages/dashboard/metrics"
+	p7 "github.com/mirairoad/howl-go/examples/toy_app/client/pages/dashboard/metrics/region.dyn"
 	p4 "github.com/mirairoad/howl-go/examples/toy_app/client/pages/dashboard/settings"
 	p5 "github.com/mirairoad/howl-go/examples/toy_app/client/pages/lab"
 	p6 "github.com/mirairoad/howl-go/examples/toy_app/client/pages/todos"
@@ -29,5 +30,6 @@ func FsClientRoutes() []router.Route {
 		{Pattern: "/lab", Label: "Lab", Page: nil, Head: nil, Mount: p5.Mount, Unmount: p5.Unmount, Layouts: nil, Client: false, Raw: false},
 		{Pattern: "/todos", Label: "Todos", Page: nil, Head: nil, Mount: p6.Mount, Unmount: nil, Layouts: nil, Client: false, Raw: false},
 		{Pattern: "/blog/{article_id}", Label: "Article_id", Page: nil, Head: nil, Mount: nil, Unmount: nil, Layouts: nil, Client: false, Raw: false},
+		{Pattern: "/dashboard/metrics/{region}", Label: "Region", Page: nil, View: router.ViewOf(p7.Region, p7.Head), Head: nil, Mount: nil, Unmount: nil, Layouts: []router.Wrapper{p2.Layout}, Client: true, Raw: false},
 	}
 }

@@ -68,9 +68,9 @@ func newQueue() *jobs.Hound {
 	return h.Register(jobsdir.FsJobs()...)
 }
 
-// Data is the application's contribution to every render's context. Pages take
-// no arguments — the generated table needs one uniform signature — so this is
-// how they receive everything. Exported for wasm/render's test, which renders
+// Data is the application's contribution to every render's context: what a
+// page that takes no argument draws, and what every page reads besides. A page
+// with a Data argument gets that from its loader (loaders.go). Exported for wasm/render's test, which renders
 // each .client route from this context and from the browser's payload and
 // requires the two to agree.
 func Data(ctx context.Context, path string) context.Context {
@@ -96,6 +96,7 @@ func New() (*app.App, http.Handler) {
 		NotFound: pages.NotFound,
 		Public:   client.Public(),
 		Data:     Data,
+		Loaders:  loaders(),
 		// The browser fetches this once before its first local render and
 		// hands it to the wasm renderer. Omit it and no fetch happens.
 		ClientData: "/api/metrics",

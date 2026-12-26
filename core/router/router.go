@@ -28,6 +28,9 @@ type Route struct {
 	// directory name. The document title is NOT this — it comes from Head.
 	Label string
 	Page  func() templ.Component
+	// View is Page for a page with an argument, `templ Page(d Data)`, and Page
+	// is then nil until With gives it one. See View.
+	View *View
 	// Head is an optional `templ Head()` in the page file. Its output is merged
 	// into <head>, so a page can set its own <title> and pull in <link>/<meta>.
 	Head func() templ.Component
@@ -232,6 +235,17 @@ func NeedsWasm(rs []Route) []string {
 	return out
 }
 
+// ViewRoutes lists the patterns the browser draws from a loader's data.
+func ViewRoutes(rs []Route) []string {
+	var out []string
+	for _, r := range rs {
+		if r.Client && r.View != nil {
+			out = append(out, r.Pattern)
+		}
+	}
+	return out
+}
+
 // Children returns the routes nested directly or indirectly under prefix,
 // excluding prefix itself. Layouts use it to draw their own tab bars without
 // knowing what lives beneath them.
@@ -375,6 +389,13 @@ type Client struct {
 	// navigation took in the browser, and the ones it rendered locally without
 	// asking. Empty means the reporting code never runs. See otel.Navigations.
 	Telemetry string `json:"telemetry,omitempty"`
+	// Views lists the .client patterns whose data comes from their own URL, by
+	// a loader. The browser asks for the page as it asks for a fragment, and
+	// says it can draw this one.
+	Views []string `json:"views,omitempty"`
+	// Preload asks for the wasm renderer on whatever page this is, once it is
+	// idle, and not only on or near a page it draws. From Config.Preload.
+	Preload bool `json:"preload,omitempty"`
 	// Live is the dev server's reload endpoint, set only when `howl dev` is in
 	// front. Empty in production, where the client then loads no dev code at
 	// all — not even the check for it.

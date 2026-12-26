@@ -29,7 +29,7 @@ import (
 
 var (
 	publicRe      = regexp.MustCompile(`(?m)^//howl:public\b`)
-	pageHeadRe    = regexp.MustCompile(`(?ms)^templ\s+Head\s*\(\s*\)\s*\{(.*?)^\}`)
+	pageHeadRe    = regexp.MustCompile(`(?ms)^templ\s+Head\s*\([^)]*\)\s*\{(.*?)^\}`)
 	descriptionRe = regexp.MustCompile(`(?i)<meta\s[^>]*name="description"`)
 	imgRe         = regexp.MustCompile(`(?is)<img\b[^>]*>`)
 	scriptSrcRe   = regexp.MustCompile(`(?is)<script\b[^>]*\bsrc=[^>]*>`)

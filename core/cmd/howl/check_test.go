@@ -835,6 +835,28 @@ templ Page() { <span>{ runtime.Version() }</span> }
 	}
 }
 
+// A section marked on its layout has no .client in any file name, and its pages
+// are in both binaries all the same — once they take their Data.
+func TestClientSafetyKnowsAMarkedSection(t *testing.T) {
+	check := func(page string) bool {
+		root := project(t, map[string]string{
+			"go.mod":                              "module example.com/app\n\ngo 1.25\n",
+			"client/pages/app.templ":              goodShell,
+			"client/pages/dashboard/layout.templ": "package dashboard\n\n//howl:client\n\ntempl Layout() { { children... } }\n",
+			"client/pages/dashboard/clients/id.dyn.templ": "package clients\n\nimport \"runtime\"\n\ntype Data struct{ Name string }\n\n" +
+				page + " { <span>{ runtime.Version() }</span> }\n",
+		})
+		_, reported := rules(runCheck(root, false))["client-runtime-global"]
+		return reported
+	}
+	if !check("templ Client(d Data)") {
+		t.Error("a page the browser draws may read the process it runs in")
+	}
+	if check("templ Client()") {
+		t.Error("a page that stays on the server was held to the browser's rules")
+	}
+}
+
 func TestClientSafetyTraversesLayoutAndSharedComponents(t *testing.T) {
 	root := project(t, map[string]string{
 		"go.mod":                 "module example.com/app\n\ngo 1.25\n",

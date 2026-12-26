@@ -207,3 +207,79 @@ func TestPublicDirective(t *testing.T) {
 		t.Error("a page with no shell was accepted")
 	}
 }
+
+// //howl:client on a layout hands the section to the browser, page by page: one
+// that takes its Data goes, one that still reads ctx would be drawn empty there
+// and stays, counted, and one with no shell was never the browser's.
+func TestAClientSection(t *testing.T) {
+	dir := t.TempDir()
+	for name, src := range map[string]string{
+		"index.templ":                          "package pages\n\ntempl Home() {\n}\n",
+		"layout.templ":                         "package pages\n\ntempl Layout() {\n\t{ children... }\n}\n",
+		"dashboard/layout.templ":               "package dashboard\n\n//howl:client\n\ntempl Layout() {\n\t{ children... }\n}\n",
+		"dashboard/index.templ":                "package dashboard\n\ntempl Overview() {\n}\n",
+		"dashboard/clients/index.templ":        "package clients\n\ntype Data struct{ Rows []string }\n\ntempl row(s string) {\n}\n\ntempl Clients(d Data) {\n}\n",
+		"dashboard/clients/print.raw.templ":    "package clients\n\ntempl Print(d Data) {\n}\n",
+		"dashboard/clients/id.dyn/index.templ": "package client\n\ntype Data struct{ Name string }\n\ntempl Head(d Data) {\n}\n\ntempl Client( data Data ) {\n}\n",
+		"market/index.templ":                   "package market\n\ntype Data struct{ Offers int }\n\ntempl Market(d Data) {\n}\n",
+	} {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	routes, root, err := crawl(dir, "example.com/pages")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type kind struct{ client, view, waiting bool }
+	got := map[string]kind{}
+	for _, r := range routes {
+		got[r.Pattern] = kind{r.Client, r.View, r.Waiting}
+	}
+	for pattern, want := range map[string]kind{
+		"/":                        {},
+		"/dashboard":               {waiting: true},
+		"/dashboard/clients":       {client: true, view: true},
+		"/dashboard/clients/print": {view: true},
+		"/dashboard/clients/{id}":  {client: true, view: true},
+		// A loader without the directive: typed data, drawn by the server.
+		"/market": {view: true},
+	} {
+		if have, ok := got[pattern]; !ok || have != want {
+			t.Errorf("%s: %+v (listed %v), want %+v", pattern, have, ok, want)
+		}
+	}
+	for wasm, pages := range map[bool]int{false: 4, true: 2} {
+		src, err := render(routes, root, "client/pages", "github.com/mirairoad/howl-go/core/router", wasm)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := strings.Count(string(src), "View: router.ViewOf("); n != pages {
+			t.Errorf("wasm=%v: %d pages take their data, want %d:\n%s", wasm, n, pages, src)
+		}
+		if !regexp.MustCompile(`Page: nil, View: router\.ViewOf\(p\d\.Client, p\d\.Head\), Head: nil,`).Match(src) {
+			t.Errorf("wasm=%v: a Head that takes its page's data is not given it:\n%s", wasm, src)
+		}
+	}
+}
+
+// Three spellings that would each do nothing, quietly.
+func TestMisplacedDataIsAnError(t *testing.T) {
+	for want, src := range map[string]string{
+		"marks a section":        "package pages\n\n//howl:client\n\ntempl Page() {\n}\n",
+		"Head takes the page's":  "package pages\n\ntempl Head(d Data) {\n}\n\ntempl Page() {\n}\n",
+		"no `templ Name()` or `": "package pages\n\ntempl Page(d Data, title string) {\n}\n",
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "index.templ"), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := crawl(dir, "example.com/pages"); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %v", want, err)
+		}
+	}
+}

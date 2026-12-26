@@ -105,6 +105,48 @@ func TestLocalRenderMatchesTheServerFragment(t *testing.T) {
 	}
 }
 
+// A page that takes its Data: the click asks the page's own URL, is answered with
+// the struct and not with markup, and the binary draws it. A page that is not
+// there is the server's 404, shown the same way.
+func TestAPageIsDrawnFromItsLoader(t *testing.T) {
+	app := start(t)
+	ctx, cancel := browser(t)
+	defer cancel()
+
+	must(t, ctx, chromedp.Navigate(app.URL+"/dashboard/metrics"))
+	waitReady(t, ctx)
+	const path = "/dashboard/metrics/sydney"
+	var kind, title, region string
+	must(t, ctx,
+		chromedp.Evaluate(`{
+			const fetched = window.fetch;
+			window.fetch = async (...args) => {
+				const res = await fetched(...args);
+				if (args[0] === "`+path+`") window.kind = res.headers.get("Content-Type");
+				return res;
+			};
+		}`, nil),
+		chromedp.Click(`a[href="`+path+`"]`),
+		chromedp.Poll(`document.getElementById("outlet").dataset.route === "`+path+`"`, nil),
+		chromedp.Evaluate(`window.kind`, &kind),
+		chromedp.Title(&title),
+		chromedp.Text(`[data-region]`, &region),
+	)
+	if kind != "application/json" || title != "sydney — Metrics" || region != "sydney" {
+		t.Errorf("answered with %q, title %q, region %q", kind, title, region)
+	}
+
+	var missing string
+	must(t, ctx,
+		chromedp.Evaluate(`howl.navigate("/dashboard/metrics/atlantis")`, nil, awaitPromise),
+		chromedp.Poll(`document.getElementById("outlet").dataset.route === "/dashboard/metrics/atlantis"`, nil),
+		chromedp.Text(`#outlet`, &missing),
+	)
+	if !strings.Contains(missing, "404") {
+		t.Errorf("a page that is not there shows %q", missing)
+	}
+}
+
 // Mount runs once per visit — not zero (nothing wired) and not twice (a
 // leak that doubles every effect). /dashboard/metrics logs when it mounts.
 func TestMountRunsOncePerVisitIncludingHistory(t *testing.T) {

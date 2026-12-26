@@ -233,7 +233,8 @@ loses a capability.
 
 Which routes get `.client` is a judgement per route, not a project-wide mode — a
 login-gated dashboard can be a full SPA in the same app that server-renders the marketing
-pages. See *Choosing server or client rendering*.
+pages. A whole section is marked once, with `//howl:client` on its `layout.templ`. See
+*Choosing server or client rendering*.
 
 `index` cannot be `.dyn` — name the file after the parameter instead.
 
@@ -244,6 +245,7 @@ pages. See *Choosing server or client rendering*.
 //howl:data  /api/metrics      // this route's own client-data endpoint (.client routes)
 //howl:cache 30s               // reuse the rendered response for anonymous visitors
 //howl:public                  // a page strangers open cold: home, landing, pricing
+//howl:client                  // on a layout.templ only: the browser draws the pages below it
 ```
 
 `//howl:cache` is a `time.ParseDuration` string; anything else fails `fsroutes`. The server
@@ -260,6 +262,12 @@ that route and hands the body to the renderer; a route that declares none falls 
 same URL cost one request.
 
 `//howl:public` takes no argument and is refused on a `.raw` page. See *Public pages*.
+
+`//howl:client` on a layout makes `.client` routes of the pages below it **that take their
+`Data` as an argument**, whatever their file names. One that takes nothing stays on the server,
+because the browser would draw it empty, and `fsroutes` prints how many are waiting. On a page
+file it is an error: name that file `*.client.templ`. A `.bare` or `.raw` page has no layout,
+so it is not in the section.
 
 Directives attach to the file, not to a Go symbol, so several routes can share a package.
 
@@ -291,8 +299,8 @@ templ Head() {
 	<meta name="description" content="…"/>
 }
 
-// The page component: the FIRST zero-argument `templ Name()` in the file that is not
-// Head. Files sharing a directory share a Go package, so give them different names.
+// The page component: the FIRST `templ Name()` or `templ Name(d Data)` in the file that is
+// not Head. Files sharing a directory share a Go package, so give them different names.
 templ Article() {
 	{{ a, ok := store.ArticleByID(router.Param(ctx, "article_id")) }}
 	if ok {
@@ -312,13 +320,56 @@ Rules:
 
 - `templ` produces markup; `func` does something. `templ Mount()` is impossible — a templ
   block compiles to a function that writes HTML.
-- Pages take **no arguments**. The generated table needs one uniform signature. Everything
-  reaches them through `ctx`.
+- A page takes **nothing, or its own `Data`** — see below. No other argument is possible: a
+  `templ` with one is a component, not a page. What every page shares (the viewer, the
+  version) reaches it through `ctx`.
 - `Mount`/`Unmount` must not import `syscall/js` — use `core/dom`, which compiles for both
   targets. A page declaring either automatically requires the wasm binary.
 - `Mount` runs inside a scope. Every effect, watcher and listener it registers is released
   when the page is swapped out. There is no stop func to keep and no `Unmount` to write for
   them; `Unmount` is for a timer to cancel or a draft to save.
+
+### Page data: `Data` and its loader
+
+A page that shows something fetched names it. This is the default for a new page; reading
+`ctx` is for what many pages share.
+
+```templ
+// client/pages/invoices/invoice_id.dyn/index.templ
+package invoice
+
+type Data struct {
+	Invoice store.Invoice `json:"invoice"`
+}
+
+templ Head(d Data) { <title>Invoice { d.Invoice.Number }</title> }   // or Head(), as before
+
+templ Page(d Data) { <h1>Invoice { d.Invoice.Number }</h1> }
+```
+
+```go
+// boot/loaders.go — app.Config{Loaders: loaders()}
+app.Load(func(r *http.Request) (d invoice.Data, err error) {
+	d.Invoice, err = invoices.Get(r.Context(), r.PathValue("invoice_id"))
+	if errors.Is(err, db.ErrNotFound) {
+		err = app.ErrNotFound
+	}
+	return d, err
+})
+```
+
+- **The type joins the two.** There is no path to keep in step. `app.New` panics when a page's
+  `Data` has no loader, or two, so a forgotten one fails at startup.
+- The type is called exactly `Data`, and there is one per directory, because a directory is a Go
+  package. Give a page with data its own directory: `invoice_id.dyn/index.templ`, not
+  `invoice_id.dyn.templ` beside another page.
+- A loader runs after the middleware and `Config.Data`, with both on `r.Context()`.
+- Its error is the page's answer: `app.ErrNotFound` is the 404 page, `app.Goto{URL: "/x"}` a
+  redirect, anything else `Config.OnError`. Never return empty data for a failure.
+- **On a client route everything in `Data` reaches the browser as JSON**, drawn or not. Leave out
+  what this visitor may not see, and give the fields `json` tags.
+- `Data` may have `Frame(ctx context.Context) context.Context` (`router.Framed`) to tell the
+  layouts above something, such as the name for a breadcrumb. It must depend on the data only.
 
 ### Layouts
 
@@ -393,6 +444,7 @@ router.Nav(routes) []Route                  // top-level static routes — deriv
 router.Children(routes, "/dashboard") []Route
 router.Lookup(routes, path) (Route, map[string]string, bool)
 router.NeedsWasm(routes) []string
+router.ViewRoutes(routes) []string          // the client routes drawn from a loader's data
 router.ClientConfig(ctx) router.Client
 router.Asset(ctx, "app.css") string         // content-hashed URL for a static file
 router.Styles("app.css", …)                 // the shell's stylesheets, linked or inlined
@@ -405,8 +457,11 @@ router.Status(ctx) int
 Status works because pages render into a buffer before anything is sent. This is also why
 a component that fails halfway produces an error page rather than a truncated document.
 
-`router.Route` fields: `Pattern`, `Label`, `Page`, `Head`, `Mount`, `Unmount`, `Layouts`,
+`router.Route` fields: `Pattern`, `Label`, `Page`, `View`, `Head`, `Mount`, `Unmount`, `Layouts`,
 `Client`, `Raw`, `Data`, `Cache`, `Public`. All produced by `fsroutes` — never construct one by hand outside tests.
+A page with a `Data` argument has `View` (`router.ViewOf(p.Page)`) and a nil `Page`;
+`rt.With(ctx, data)` gives the route and context to draw it with, which `core/app` and
+`router.Local` do for you.
 
 ---
 
@@ -419,6 +474,7 @@ a := app.New(app.Config{
 	NotFound: pages.NotFound,           // func(path string) templ.Component
 	Public:   client.Public(),          // fs.FS — the app's own /static/ files, from client/assets.go
 	Data:     data,                     // func(ctx, path) ctx — context for every render
+	Loaders:  loaders(),                // []app.Loader — one app.Load per page Data type
 	Addr:     ":9000",
 
 	Use:     []mw.Middleware{…},        // outermost first
@@ -435,6 +491,7 @@ a := app.New(app.Config{
 	ClientData: "/api/metrics",         // fallback JSON for client routes; omit = no fetch
 	                                    // per-route: //howl:data in the page file
 	Bootstrap: func(ctx, path) any { … }, // per-request runtime state for wasm renders
+	Preload:   func(ctx) bool { … },    // fetch the wasm at idle on ANY page for this visitor; nil = never
 	PublicDir:  "",                     // serve /static/ from disk instead of the embed (dev)
 })
 
@@ -451,6 +508,8 @@ app.SSE(w, r)                           // (*Stream, error); Send(event, data), 
 
 app.IsPartial(r)                        // the client runtime asking for a fragment (X-Partial: 1)
 app.Redirect(w, r, "/sign-in", 303)     // a document load, even when r is a fragment request
+app.Load(func(r) (page.Data, error))    // a page's loader, for Config.Loaders
+app.ErrNotFound / app.Goto{URL: "/x"}   // a loader's answers that are not failures
 app.StaticFiles(root)                   // mw.Middleware: /robots.txt, /favicon.ico, /.well-known/… from an fs.FS
 ```
 
@@ -642,8 +701,16 @@ Markup attributes the client runtime understands:
 |---|---|
 | `data-island="name" data-props='{…}'` | hydrated by a registered island |
 | `data-no-prefetch` | do not warm this link (or subtree) |
+| `data-warm` | on a link or a container: fetch the pages behind these links before anyone points at them |
 | `data-no-spa` | full page load, do not intercept |
 | `data-animate-rows` | on a list: the morph marks inserted rows `data-entering` for a frame and removed rows `data-leaving` until their transition ends; declare the motion in CSS |
+
+`data-warm` is for the links a person is about to use: a dashboard's menu, the rows of its
+table. They are fetched while the tab is idle, one at a time, once each per tab, and not under
+Save-Data or on 2G. It needs no wasm. With 100 ms of latency it takes a page nobody hovered from
+131 ms to 30 ms, which is what a hover gives a mouse and nothing gives a finger. **Each link is
+a server render**, so never put it on a whole document or a public page. What it fetched is
+cached like any prefetch: shown as it is for 15 s, then shown and revalidated.
 
 Every response carries `X-Howl-Build`, the id of the build that produced it, and the shell
 embeds the same id in `howl-client`. The client compares them on each fragment and data
@@ -907,15 +974,24 @@ paint, or when the pointer moves toward a link into a client route — never on
 the critical path. What a `.client` route changes is every navigation *after*
 the first one.
 
-| | plain route | `.client` route |
-|---|---|---|
-| cold request | full HTML | full HTML — identical |
-| navigation | fragment: one RTT plus the server's render | **0.08 ms, 0 bytes** — the server is not contacted |
-| a route the visitor has never opened | a request; prefetching only helps where the guess was right | already local |
-| cost | none | **2.27 MB gzipped**, once per visit, lazily |
+| | plain route | `.client` route | `.client` route with a loader |
+|---|---|---|---|
+| cold request | full HTML | full HTML — identical | full HTML — identical |
+| navigation | fragment: one RTT plus the server's render | **0.08 ms, 0 bytes** — the server is not contacted | its data as JSON: one RTT plus the loader |
+| a route the visitor has never opened | a request; prefetching only helps where the guess was right | already local | a request, a twelfth of the size |
+| cost | none | **2.27 MB gzipped**, once per visit, lazily | the same binary |
 
 A route's `//howl:data` endpoint is still fetched when it has one, once, and
 cached — the zero is the markup, which is the part that grows.
+
+**A page with a loader is not opened faster by drawing it in the browser.** The request is
+still there. On a real dashboard with 100 ms of latency: 131 ms as a fragment, 134–146 ms drawn
+from data, and 30 or 31 ms once `data-warm` had fetched the fragment or the data. What drawing
+saves is bytes (1.2 KB for 14.8, gzipped), server work (1.86 ms for 2.36) and, on a CPU four
+times slower, 23 ms (107 for 130). Against that application's 2.9 MB binary the bytes are earned
+back after about 210 pages. So for pages of fetched data start with `data-warm`, and mark the
+section when its pages are filtered, sorted or edited in place, which is where not asking the
+server is worth having.
 
 So the only question is whether that 2.27 MB is worth it *to the visitors of
 that route*, and the honest answer differs per route inside one app:
@@ -927,8 +1003,9 @@ that route*, and the honest answer differs per route inside one app:
   the first paint the app never contacts the server to change screens, including
   for screens nobody has visited yet, which is the thing a prefetch cache
   structurally cannot do. `examples/toy_app` does exactly this under
-  `/dashboard`. There is no directory modifier for it: each file is named
-  `index.client.templ`, one per route you want in the wasm build.
+  `/dashboard`: `index.client.templ` for the pages that take nothing, and
+  `//howl:client` on the section's `layout.templ`, which covers every page
+  below it that takes its `Data`.
 - **Not worth it.** A marketing page, a blog post, a docs page, a pricing page:
   a first-visit-and-often-leave audience on mobile data, where the cold render is
   already the whole product and the binary buys a second navigation many of them
@@ -1053,13 +1130,19 @@ type RenderPayload struct {
 	RouteData json.RawMessage `json:"routeData"`
 }
 
-payload, err := router.DecodeRenderPayload(args[1].String())
-ctx, err = state.Hydrate[AppState](ctx, payload.Bootstrap)
+html, ok, err := router.Local(routes, path, args[1].String(),
+	func(ctx context.Context, p router.RenderPayload) (context.Context, error) {
+		return state.Hydrate[AppState](ctx, p.Bootstrap)
+	})
 ```
 
 Route data remains separate: decode `payload.RouteData` as the type belonging
 to that route. Bootstrap is evaluated per request and sent to the browser; do
 not put secrets in it.
+
+When every client route has a loader, no document carries Bootstrap: it comes with each
+page's data, fresh. With one `.client` route left that has none, every document of the
+application carries it, public pages included.
 
 Mark packages that must never enter a browser-renderable dependency graph with
 `//howl:server`. Prefer `//go:build !js` when the entire package is genuinely
@@ -1077,8 +1160,11 @@ the server does and exports three functions. In that build the table comes from
 `fsroutes_wasm_gen.go`: **every route, and the markup of the `.client` ones only**. A plain
 route there has `Page`, `Head` and `Layouts` nil (its `Mount`/`Unmount` are kept), because
 the server renders it on every navigation and its components would only be dead weight in
-the binary. So a renderer **must** check `rt.Client` before `rt.Component()` — every example
-does — and one that forgets gets an error from `Component()`, not markup.
+the binary. `router.Local(routes, path, payload, hydrate)` is the renderer: it looks the route
+up, refuses one that is not `.client` (`ok` is false), decodes a page's `Data`, and writes the
+fragment. `hydrate` is the application's part, putting back on `ctx` what `Config.Data` put
+there. A renderer written without it **must** check `rt.Client` before `rt.Component()`; one
+that forgets gets an error from `Component()`, not markup.
 
 ```go
 js.Global().Set("howlRender", js.FuncOf(render))   // (path, renderPayloadJSON) -> html or ""
@@ -1088,8 +1174,9 @@ select {}                                          // main must never return
 ```
 
 `render`'s second argument is `router.RenderPayload`: per-request `Config.Bootstrap` plus
-the payload for *that* route — its `//howl:data` endpoint if it declared one, otherwise
-`Config.ClientData`. A renderer may decode a different route-data type per route while
+the payload for *that* route — its loader's `Data`, its `//howl:data` endpoint if it declared
+one, otherwise `Config.ClientData`. `Local` decodes the first and leaves `RouteData` empty for
+`hydrate`; the other two are the application's to decode. A renderer may decode a different route-data type per route while
 installing the same application state for all of them. `render` returns `""` for a route
 that is not `.client`, and the client falls back to the server. Its output must start with the same `<template data-head><title>…</title>…</template>`
 prefix the server sends — one wire shape, one merge path.
@@ -1515,7 +1602,7 @@ The gRPC exporter and its dependency tree are what the module exists not to carr
 ```
 GET /dashboard/{id}                    request — otelhttp's, named by the route once the mux has matched
 ├─ guard.session                       a middleware in mw.Named, to the point it handed over; howl.redirect if it did not
-├─ howl.render /dashboard/{id}         the page + layouts; howl.mode=document|fragment|raw, howl.client, howl.bytes
+├─ howl.render /dashboard/{id}         the page + layouts; howl.mode=document|fragment|data|raw, howl.client, howl.bytes
 │  └─ db.get users                     the whole operation: cache, decoding, the wait
 │     └─ sql.find_one users            and the backend call inside it
 └─ api Metrics                         an endpoint; howl.endpoint, and howl.api.stage=decode|validate|authorize|handler on failure
@@ -1884,6 +1971,7 @@ actually serves.
 |---|---|
 | add a page | create `client/pages/x/index.templ`, re-run `fsroutes` + `templ generate` |
 | add a parameter | `client/pages/blog/article_id.dyn.templ`, read `router.Param(ctx, "article_id")` |
+| give a page its data | `type Data struct{…}` and `templ Page(d Data)`, then one `app.Load` in `Config.Loaders` |
 | 404 from a page | `{{ router.NotFound(ctx) }}` inside the branch that has nothing to show |
 | add an API endpoint | a `*.api.go` file under `server/apis/`; run `fsapis`; register the generated table |
 | run work in the background | a `*.job.go` file under `server/jobs/`; run `fsjobs`; `tasks.Welcome.Emit(h, data)` |
@@ -1906,6 +1994,8 @@ actually serves.
 | make a page reactive | `howl_scaffold` `kind:"store"`, then `kind:"page"` with `client:true, store:"todos"` |
 | share reactive state between pages | put the signal in `client/store`, never in the page package |
 | render a route in the browser | rename to `*.client.templ`, build the wasm binary |
+| render a section in the browser | `//howl:client` on its `layout.templ`; its pages take their `Data` |
+| make a dashboard's menu instant | `data-warm` on the `<nav>`; no wasm needed |
 | skip the layout chain | `*.bare.templ` |
 | return a bare fragment | `*.raw.templ` |
 | static site | `a.Export("./dist")` — dynamic routes are skipped |
@@ -2004,6 +2094,10 @@ check rules and `make lighthouse`; `a.Export` writing the static files its pages
 `app.js` taking the page out of a whole document it is given in place of a fragment, so an
 exported site navigates without reloading (another build's document is still loaded).
 
+Page data: `templ Page(d Data)` and `templ Head(d Data)`, `Route.View` + `router.ViewOf`/`Framed`/
+`Local`/`ViewRoutes`, `app.Config.Loaders` + `app.Load`/`ErrNotFound`/`Goto`/`HeaderData`,
+`//howl:client` on a layout, `Config.Preload`, and `data-warm`.
+
 Removed: `signal.WatchAny` and `signal.WatchImmediate` (one `Effect` reading several
 signals is the idiomatic form), and `dom.On`'s handler is now `func(dom.Event)`.
 
@@ -2019,6 +2113,7 @@ but is superseded by `howl-client`.
 - `www/docs/*.md` — routing, rendering, lifecycle, reactivity, navigation, constraints, HTTP, dev server, jobs, public pages
 - `DESIGN-LOG.md` — why every convention is what it is, and the bugs worth remembering
 - `examples/hello` — smallest standalone module importing the tagged release
-- `examples/toy_app` — dashboard, blog, local-first todos, wasm, islands; `/lab` exercises every browser primitive on one screen
+- `examples/toy_app` — dashboard, blog, local-first todos, wasm, islands; `/lab` exercises every browser primitive on one screen;
+  `/dashboard/metrics/{region}` is a page with its `Data`, a loader and a marked section
 - `examples/toy_app/desktop` — the same app in a native window (`make run-desktop`)
 - `www` — the documentation site, built with the framework
